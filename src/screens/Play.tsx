@@ -10,6 +10,7 @@ import { formatCoins, formatSigned, recordSession, type GameStat } from '../chip
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { CountUp } from '../ui/CountUp';
+import { GameErrorBoundary } from '../ui/GameErrorBoundary';
 import { sfx } from '../sound/sound';
 
 // PeerJS + room logic is only loaded when someone opens or joins a room.
@@ -156,7 +157,14 @@ export function Play({ entry, config, onExit, onAgain }: PlayProps) {
 
   return (
     <>
-      {body}
+      <GameErrorBoundary
+        onExit={onExit}
+        title={t('error.title')}
+        message={t('error.message')}
+        backLabel={t('results.toMenu')}
+      >
+        {body}
+      </GameErrorBoundary>
 
       <Modal
         open={!!outcome}

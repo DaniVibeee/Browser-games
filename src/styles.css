@@ -4701,3 +4701,383 @@ button.sol-slot {
   font-weight: 600;
   margin: 10px 0 6px;
 }
+
+/* ============================================================
+   Phase 3 UI upgrades (poker / blackjack / roulette / 66 / one)
+   Design system: tokens + var(--motion) only; prefers-reduced-motion
+   is already forced off by the global rules above.
+   ============================================================ */
+
+/* --- Poker: oval table, dealer button, action bar, timer, history --- */
+
+.pk-oval {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(78%, 560px);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border: 2px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.pk-seat.active::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 2px solid rgba(243, 198, 90, 0.85);
+  box-shadow: 0 0 0 4px rgba(243, 198, 90, 0.12);
+  animation: pkTurnPulse calc(1.4s * var(--motion)) ease-in-out infinite alternate;
+  pointer-events: none;
+}
+
+@keyframes pkTurnPulse {
+  from {
+    transform: scale(0.92);
+    opacity: 0.7;
+  }
+  to {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+.pk-seat {
+  position: relative;
+}
+
+.pk-dealer-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: #fff;
+  color: #111;
+  font-size: 10px;
+  font-weight: 900;
+  flex: none;
+}
+
+.pk-actionbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: var(--r-md);
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.pk-actionbar .btn.act-fold {
+  color: #ffc2cc;
+  border-color: rgba(239, 106, 124, 0.5);
+  background: rgba(239, 106, 124, 0.12);
+}
+
+.pk-actionbar .btn.act-check {
+  color: #b6f2d8;
+  border-color: rgba(69, 207, 149, 0.5);
+  background: rgba(69, 207, 149, 0.12);
+}
+
+.pk-actionbar .btn.act-raise {
+  color: var(--accent-2);
+  border-color: rgba(231, 182, 74, 0.5);
+  background: rgba(231, 182, 74, 0.12);
+}
+
+.pk-raise-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.pk-raise-presets .pill {
+  min-height: 36px;
+  font-size: 12.5px;
+  padding: 6px 10px;
+}
+
+.pk-raise-typed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pk-raise-typed input[type='number'] {
+  width: 110px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--text);
+}
+
+@property --pk-timer {
+  syntax: '<number>';
+  initial-value: 0;
+  inherits: false;
+}
+
+.pk-timer-ring {
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: conic-gradient(var(--gold) calc(var(--pk-timer) * 1%), rgba(255, 255, 255, 0.12) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 5px));
+  animation: pkTimerDrain calc(var(--pk-timer-dur, 0ms) * var(--motion)) linear forwards;
+}
+
+@keyframes pkTimerDrain {
+  from {
+    --pk-timer: 1;
+  }
+  to {
+    --pk-timer: 0;
+  }
+}
+
+.pk-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.pk-history .entry {
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.2);
+  color: rgba(234, 246, 240, 0.85);
+}
+
+.pk-strength {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--mint);
+}
+
+/* --- Blackjack: felt, table reminders, casino chips, soft/hard, shoe --- */
+
+.table.bj {
+  background:
+    radial-gradient(110% 90% at 50% -10%, rgba(69, 207, 149, 0.16), transparent 55%),
+    linear-gradient(180deg, #0f6a4e, var(--felt-2));
+}
+
+.bj-table-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+}
+
+.bj-table-notes .badge {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 11.5px;
+}
+
+.bj-chip {
+  min-width: 46px;
+  height: 46px;
+  padding: 0 8px;
+  border-radius: 10px;
+  display: inline-grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  color: #fff;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+.bj-chip.red {
+  background: linear-gradient(180deg, #e0455a, #a01e32);
+}
+
+.bj-chip.black {
+  background: linear-gradient(180deg, #3a4a63, #1b2536);
+}
+
+.bj-chip.zero {
+  background: linear-gradient(180deg, #2fbf7f, #147a4c);
+}
+
+.bj-total.soft {
+  background: rgba(106, 169, 216, 0.3);
+  color: #cfe9fb;
+}
+
+.bj-total.hard {
+  background: rgba(243, 198, 90, 0.28);
+  color: #ffe6a6;
+}
+
+.bj-action-btn.disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.shoe-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: rgba(234, 246, 240, 0.8);
+}
+
+.shoe-indicator .pulse {
+  display: inline-block;
+}
+
+@keyframes shoeShuffleAnim {
+  0% {
+    transform: translateX(-6px) rotate(-4deg);
+  }
+  50% {
+    transform: translateX(6px) rotate(4deg);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+.shoe-indicator.shuffling .pulse {
+  animation: shoeShuffleAnim calc(420ms * var(--motion)) ease-in-out;
+}
+
+/* --- Roulette: racetrack, call bets, favorites, hot/cold stats --- */
+
+.rt-racetrack {
+  position: relative;
+  width: min(250px, 60vw);
+  margin: 0 auto;
+  aspect-ratio: 1;
+}
+
+.rt-callbet {
+  position: relative;
+  min-height: 44px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.rt-hot,
+.rt-cold {
+  font-size: 12px;
+  color: var(--muted);
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+/* --- 66: player cards at the bottom, points toggle --- */
+
+.s66-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+  padding: 8px 0;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+}
+
+.s66-points-toggle {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.s66-crossed {
+  position: relative;
+}
+
+.s66-crossed .avatar,
+.s66-crossed .who {
+  text-decoration: line-through;
+  opacity: 0.55;
+}
+
+.one-opp.crossed .avatar,
+.one-opp.crossed .who {
+  text-decoration: line-through;
+  opacity: 0.55;
+}
+
+/* --- One: direction arrow, big ONE button, skip cross --- */
+
+.one-dir-arrow {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) rotate(var(--one-dir, 0deg));
+  font-size: 34px;
+  color: var(--gold);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.one-sayone-big {
+  min-height: 54px;
+  min-width: 120px;
+  font-size: 18px;
+  animation: oneBigPulse calc(1.2s * var(--motion)) ease-in-out infinite alternate;
+}
+
+@keyframes oneBigPulse {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.05);
+  }
+}
+
+/* --- Blackjack: arched dealer area --- */
+
+.bj-dealer {
+  position: relative;
+  margin: 0 auto;
+  width: min(260px, 80%);
+  padding: 14px 10px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-top: none;
+  border-radius: 120px 120px 0 0 / 26px 26px 0 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(0, 0, 0, 0.12));
+}
+
+.bj-dealer .hand {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.bj-dealer .bj-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: rgba(234, 246, 240, 0.8);
+  margin-bottom: 4px;
+}

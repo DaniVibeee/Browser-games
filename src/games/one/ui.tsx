@@ -83,6 +83,18 @@ export function OneView({ state, me, act, myTurn }: GameViewProps<OneState, OneA
     [],
   );
 
+  // Space draws a card (same as tapping the draw pile) when it is your turn.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.code === 'Space' && myTurn) {
+        event.preventDefault();
+        act({ t: 'draw' });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [myTurn, act]);
+
   const play = (card: OneCard) => {
     if (!myTurn || !canPlay(card, top, state.color)) return;
     if (card.color === 'wild') {
@@ -102,6 +114,14 @@ export function OneView({ state, me, act, myTurn }: GameViewProps<OneState, OneA
 
   if (!mine) return null;
 
+  // When a skip was just played, the seat that was skipped is crossed out.
+  let skipIdx = -1;
+  if (state.log?.key === 'one.log.skip') {
+    let i = (state.turn + (state.dir === 1 ? -1 : 1) + state.seats.length) % state.seats.length;
+    while (state.seats[i] && state.seats[i].gone) i = (i + state.dir + state.seats.length) % state.seats.length;
+    skipIdx = i;
+  }
+
   return (
     <div className="game-shell">
       <GameBar
@@ -111,6 +131,13 @@ export function OneView({ state, me, act, myTurn }: GameViewProps<OneState, OneA
       />
 
       <div className="table one-table">
+        <div
+          className="one-dir-arrow"
+          style={{ '--one-dir': `${state.dir * 180}deg` } as CSSProperties}
+          aria-hidden
+        >
+          →
+        </div>
         <div className="one-opponents">
           {state.seats.map((seat, index) =>
             index === me ? null : (
@@ -120,6 +147,7 @@ export function OneView({ state, me, act, myTurn }: GameViewProps<OneState, OneA
                   'one-opp',
                   state.turn === index && state.phase === 'playing' ? 'active' : '',
                   seat.gone ? 'gone' : '',
+                  index === skipIdx ? 'crossed' : '',
                 ]
                   .filter(Boolean)
                   .join(' ')}
@@ -173,8 +201,8 @@ export function OneView({ state, me, act, myTurn }: GameViewProps<OneState, OneA
             {t('one.hand')} ({mine.hand.length})
           </span>
           <span className="spacer" />
-          {pendingMine ? (
-            <button className="btn gold sm pulse" onClick={() => act({ t: 'one' })}>
+          {(pendingMine || (myTurn && mine.hand.length === 1)) ? (
+            <button className="btn gold sm one-sayone-big pulse" onClick={() => act({ t: 'one' })}>
               {t('one.sayOne')}
             </button>
           ) : null}

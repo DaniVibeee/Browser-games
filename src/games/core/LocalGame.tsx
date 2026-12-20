@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType } from 're
 import type { GameOutcome, GameSettings } from '../../types';
 import type { GameModule, GameViewProps, SeatSeed } from './types';
 import { computeResults } from './results';
+import { useI18n } from '../../i18n';
 
 interface LocalGameProps<S, A> {
   module: GameModule<S, A>;
@@ -33,6 +34,7 @@ export function LocalGame<S, A>({
   onFinish,
   botDelay = 600,
 }: LocalGameProps<S, A>) {
+  const { t } = useI18n();
   const [state, setState] = useState<S>(() => module.create(seeds, { pot, settings }));
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -53,7 +55,7 @@ export function LocalGame<S, A>({
 
   // Bot driver: one automated action at a time, on a timer.
   useEffect(() => {
-    if (module.isOver(state)) return;
+    if (!state || module.isOver(state)) return;
     const pending = module.next?.(state);
     if (!pending) return;
     const timer = window.setTimeout(() => {
@@ -65,7 +67,7 @@ export function LocalGame<S, A>({
   // Action timer: auto check/fold (poker), stand (blackjack) or spin (roulette)
   // for human seats when the host enabled a timer.
   useEffect(() => {
-    if (!timerSeconds || !module.timeoutAction || doneRef.current) return;
+    if (!state || !timerSeconds || !module.timeoutAction || doneRef.current) return;
     if (module.isOver(state)) return;
     const pending = module.timeoutAction(state);
     if (!pending) return;
@@ -81,6 +83,7 @@ export function LocalGame<S, A>({
 
   // Natural end of the game.
   useEffect(() => {
+    if (!state) return;
     if (module.isOver(state)) finish(state);
   }, [state, module, finish]);
 
@@ -91,6 +94,21 @@ export function LocalGame<S, A>({
     },
     [module],
   );
+
+  // Safety net: if a reducer/init ever yields no state, show a loading panel
+  // instead of calling actor()/rendering the view with undefined state.
+  if (state == null) {
+    return (
+      <main className="main narrow">
+        <div className="panel">
+          <div className="row" role="status">
+            <span className="spinner" aria-hidden />
+            <span className="muted">{t('common.loading')}</span>
+          </div>
+        </div>
+      </main>
+    );
+  }
 
   const myTurn = module.actor ? module.actor(state) === 0 : true;
 

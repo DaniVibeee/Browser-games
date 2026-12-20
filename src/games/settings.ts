@@ -28,6 +28,7 @@ export const POKER_DEFAULTS: PokerSettings = {
   blindIncreaseEvery: 0,
   actionTimer: 0,
   rebuy: false,
+  deckStyle: 'standard',
 };
 
 export const ROULETTE_DEFAULTS: RouletteSettings = {
@@ -84,6 +85,7 @@ export function sanitizeSettings(gameId: GameId, raw: unknown): GameSettings {
         blindIncreaseEvery: int(input.blindIncreaseEvery, 0, 100, d.blindIncreaseEvery),
         actionTimer: int(input.actionTimer, 0, 300, d.actionTimer),
         rebuy: input.rebuy === true,
+        deckStyle: input.deckStyle === 'four' ? 'four' : 'standard',
       } satisfies PokerSettings;
     }
     case 'roulette': {

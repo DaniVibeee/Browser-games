@@ -17,6 +17,7 @@ function seatTotal(seat: BjSeat) {
 export function BlackjackView({ state, me, act, cashOut, solo }: GameViewProps<BjState, BjAction>) {
   const { t } = useI18n();
   const [amount, setAmount] = useState(10);
+  const [showStrategy, setShowStrategy] = useState(true);
 
   const mySeat = state.seats[me];
   const hideHole = state.phase === 'playing' || state.phase === 'dealer' || state.phase === 'insurance';
@@ -40,6 +41,20 @@ export function BlackjackView({ state, me, act, cashOut, solo }: GameViewProps<B
     wasHidden.current = hideHole;
   }, [hideHole]);
 
+  // Keyboard shortcuts: H = hit, S = stand, D = double (only on your turn).
+  const myTurnNow = state.phase === 'playing' && state.turn === me;
+  useEffect(() => {
+    if (!myTurnNow) return;
+    const onKey = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      if (key === 'h') act({ t: 'hit' });
+      else if (key === 's') act({ t: 'stand' });
+      else if (key === 'd') act({ t: 'double' });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [myTurnNow, act]);
+
   // Solo: when the human can no longer afford the minimum bet, the session is over
   // even if bot seats still have chips.
   useEffect(() => {
@@ -47,6 +62,19 @@ export function BlackjackView({ state, me, act, cashOut, solo }: GameViewProps<B
     if (state.phase === 'betting' && mySeat.bet === 0 && mySeat.chips < state.minBet) cashOut();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [solo, state.phase, mySeat?.bet, mySeat?.chips, state.minBet]);
+
+  // Shoe reshuffle animation: flash when the deck shrinks mid-shoe.
+  const [shuffling, setShuffling] = useState(false);
+  const prevDeckLen = useRef(state.deck.length);
+  useEffect(() => {
+    if (state.deck.length < prevDeckLen.current) {
+      setShuffling(true);
+      prevDeckLen.current = state.deck.length;
+      const id = window.setTimeout(() => setShuffling(false), 450);
+      return () => window.clearTimeout(id);
+    }
+    prevDeckLen.current = state.deck.length;
+  }, [state.deck.length]);
 
   if (!mySeat) return null;
 
@@ -56,6 +84,14 @@ export function BlackjackView({ state, me, act, cashOut, solo }: GameViewProps<B
   const activeName = state.seats[state.turn]?.name ?? '';
   const insuranceOpen = insurancePhase && mySeat.bet > 0 && mySeat.status !== 'blackjack' && !mySeat.insuranceDecided;
   const surrenderAllowed = state.rules.surrender && mySeat.cards.length === 2 && !mySeat.doubled;
+
+  const strategyHint = () => {
+    if (mySeat.cards.length === 0) return '';
+    const { total } = handValue(mySeat.cards);
+    if (total < 17) return t('bj.strategyHit');
+    if (total < 21) return t('bj.strategyStand');
+    return t('bj.strategyDone');
+  };
 
   return (
     <div className="game-shell">
@@ -72,6 +108,21 @@ export function BlackjackView({ state, me, act, cashOut, solo }: GameViewProps<B
       />
 
       <div className="table bj">
+        <div className="bj-table-notes">
+          <span className="badge">
+            {t('bj.rulePayout', { p: state.rules.blackjackPayout })}
+          </span>
+          <span className="badge">
+            {t('bj.ruleSoft17', {
+              mode: state.rules.dealerSoft17 === 'hit' ? t('bj.soft17Hit') : t('bj.soft17Stand'),
+            })}
+          </span>
+          <span className="badge">{t('bj.ruleInsurance')}</span>
+        </div>
+        <div className={`shoe-indicator${shuffling ? ' shuffling' : ''}`}>
+          <span className="pulse" />
+          {t('bj.shoe')}: {state.deck.length}
+        </div>
         <div className="bj-dealer">
           <div className="bj-label">
             <span>{t('bj.dealer')}</span>
@@ -103,7 +154,8 @@ export function BlackjackView({ state, me, act, cashOut, solo }: GameViewProps<B
 
         <div className="bj-seats">
           {state.seats.map((seat, i) => {
-            const total = seatTotal(seat);
+            const hv = handValue(seat.cards);
+            const total = hv.total;
             const bust = total > 21 && seat.cards.length > 0;
             const isMe = i === me;
             return (
@@ -155,7 +207,7 @@ export function BlackjackView({ state, me, act, cashOut, solo }: GameViewProps<B
                       {t('bj.insuranceTag')} {formatCoins(seat.insurance)}
                     </span>
                   ) : null}
-                  <span className={`bj-total ${bust ? 'bad' : total === 21 && seat.cards.length === 2 ? 'hot' : ''}`}>
+                  <span className={`bj-total ${bust ? 'bad' : total === 21 && seat.cards.length === 2 ? 'hot' : ''} ${hv.soft ? 'soft' : 'hard'}`}>
                     {seat.cards.length ? total : ''}
                   </span>
                   {seat.status === 'blackjack' ? <span className="bj-flag hot">21</span> : null}
@@ -175,21 +227,30 @@ export function BlackjackView({ state, me, act, cashOut, solo }: GameViewProps<B
       </div>
 
       <div className="panel controls">
+        <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <span className="muted small">{t('bj.strategyHint')}</span>
+          <button className="btn sm" onClick={() => setShowStrategy((v) => !v)}>
+            {showStrategy ? t('bj.strategyOn') : t('bj.strategyOff')}
+          </button>
+        </div>
+        {showStrategy && mySeat ? (
+          <p className="hint">{strategyHint()}</p>
+        ) : null}
         {betting && mySeat.bet === 0 && chips >= state.minBet ? (
           <>
             <div className="field-label">{t('bj.bet')}</div>
-            <div className="pills">
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
               {BET_STEPS.filter((step) => step <= maxBet).map((step) => (
                 <button
                   key={step}
-                  className={`pill ${amount === step ? 'active' : ''}`}
+                  className={`bj-chip ${step % 2 ? 'red' : 'black'}`}
                   onClick={() => setAmount(step)}
                 >
                   {step}
                 </button>
               ))}
               <button
-                className={`pill ${amount === maxBet && maxBet > 0 ? 'active' : ''}`}
+                className={`bj-chip ${maxBet > 0 ? 'zero' : ''}`}
                 onClick={() => setAmount(maxBet)}
               >
                 {t('common.allIn')}

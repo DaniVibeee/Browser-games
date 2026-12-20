@@ -173,3 +173,117 @@ describe('sixty-six rules', () => {
     expect(next.seats[0].chips).toBe(300); // 100 stack + 200 pot
   });
 });
+
+describe('sixty-six legal moves (closed vs open stock)', () => {
+  it('BUG: empty stock, no led suit but trumps in hand → only trumps are playable', () => {
+    // Bot (seat 1) led Q♣; the human (seat 0) has no clubs, trump is diamonds.
+    // Hand: A♠ 10♠ A♥ K♥ A♦ J♦. Stock is fully empty (stock 0, no trump card).
+    const trick = [{ seat: 1, card: card(12, 'c') }];
+    const s = scene({
+      hands: [
+        [card(14, 's'), card(10, 's'), card(14, 'h'), card(13, 'h'), card(14, 'd'), card(11, 'd')],
+        [],
+      ],
+      trick,
+      turn: 0,
+      trump: 'd',
+    });
+    expect(s.stock.length).toBe(0);
+    expect(s.trumpCard).toBeNull();
+
+    const legal = legalCards(s, 0).map(cardId).sort();
+    expect(legal).toEqual(['11d', '14d']); // J♦ and A♦ only
+  });
+
+  it('must follow suit and play a winner when able to beat the led card', () => {
+    // Led 10♠; hand holds A♠ (higher) and 9♠ (lower). Only A♠ is legal.
+    const trick = [{ seat: 1, card: card(10, 's') }];
+    const s = scene({
+      hands: [[card(14, 's'), card(9, 's'), card(9, 'h')], [card(10, 's')]],
+      trick,
+      turn: 0,
+      trump: 'h',
+    });
+    expect(legalCards(s, 0).map(cardId)).toEqual(['14s']);
+  });
+
+  it('follow suit with any of that suit when no held card beats the led card', () => {
+    // Led A♠; hand has 10♠ and 9♠, both lower. Any spade is legal, not the trump.
+    const trick = [{ seat: 1, card: card(14, 's') }];
+    const s = scene({
+      hands: [[card(10, 's'), card(9, 's'), card(9, 'h')], [card(14, 's')]],
+      trick,
+      turn: 0,
+      trump: 'h',
+    });
+    expect(legalCards(s, 0).map(cardId).sort()).toEqual(['10s', '9s']);
+  });
+
+  it('no led suit and no trump: any card is legal', () => {
+    // Led Q♣; hand has no clubs and no diamonds (trump), only spades/hearts.
+    const trick = [{ seat: 1, card: card(12, 'c') }];
+    const s = scene({
+      hands: [[card(14, 's'), card(10, 'h')], [card(12, 'c')]],
+      trick,
+      turn: 0,
+      trump: 'd',
+    });
+    expect(legalCards(s, 0).map(cardId).sort()).toEqual(['10h', '14s']);
+  });
+
+  it('while the stock is open any card is legal, even off-suit / non-trump', () => {
+    // Same must-trump spot, but the stock still has cards: no obligation yet.
+    const trick = [{ seat: 1, card: card(12, 'c') }];
+    const s = scene({
+      hands: [[card(14, 's'), card(10, 'h'), card(14, 'd')], [card(12, 'c')]],
+      trick,
+      turn: 0,
+      trump: 'd',
+    });
+    s.stock = [card(9, 'c'), card(11, 'h')];
+    s.trumpCard = card(13, 'd');
+
+    const legal = legalCards(s, 0).map(cardId).sort();
+    expect(legal).toEqual(['10h', '14d', '14s']);
+  });
+
+  it('the bot chooses from the same legal list and its play is accepted', () => {
+    // Human led Q♣; bot (seat 1) has no clubs and must play a diamond trump.
+    const trick = [{ seat: 0, card: card(12, 'c') }];
+    const s = scene({
+      hands: [
+        [card(12, 'c')],
+        [card(14, 's'), card(10, 's'), card(14, 'h'), card(13, 'h'), card(14, 'd'), card(11, 'd')],
+      ],
+      trick,
+      turn: 1,
+      trump: 'd',
+    });
+    const legalIds = legalCards(s, 1).map(cardId).sort();
+    expect(legalIds).toEqual(['11d', '14d']);
+
+    const next = module.next!(s);
+    expect(next).not.toBeNull();
+    expect(next!.seat).toBe(1);
+    const playedId = (next!.action as { t: 'play'; cardId: string }).cardId;
+    expect(legalIds).toContain(playedId);
+
+    const after = apply(s, next!.seat, next!.action as S66Action);
+    expect(after).not.toBe(s); // accepted: state advanced, not rejected as illegal
+  });
+
+  it('regression: auto-declare via marriage returns a defined finished state (not undefined)', () => {
+    // K♦+Q♦ trump marriage = 40; seat starts at 40 points, so it crosses 66 and
+    // the play reducer must finish and RETURN the state (it previously returned
+    // the void result of finish(), leaving state undefined and crashing actor()).
+    const s = scene({
+      hands: [[card(13, 'd'), card(12, 'd'), card(9, 's')], [card(9, 'c')]],
+      trump: 'd',
+      points: [40, 0],
+    });
+    const result = apply(s, 0, { t: 'play', cardId: '13d' });
+    expect(result).toBeDefined();
+    expect(result.phase).toBe('over');
+    expect(result.winner).toBe(0);
+  });
+});

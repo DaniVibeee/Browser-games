@@ -99,12 +99,34 @@ function drawOne(s: S66State): Card | null {
 export function legalCards(state: S66State, seatIndex: number): Card[] {
   const seat = state.seats[seatIndex];
   if (!seat) return [];
+  // The leader of a trick may play any card.
   if (!state.trick.length) return seat.hand;
-  const led = state.trick[0].card.s;
-  const following = seat.hand.filter((card) => card.s === led);
-  if (following.length) return following;
-  const trumps = seat.hand.filter((card) => card.s === state.trumpSuit);
+
+  const ledCard = state.trick[0].card;
+  const ledSuit = ledCard.s;
+  const trump = state.trumpSuit;
+
+  // While the stock is still open (cards remain to be drawn) there is no
+  // follow-suit / trump obligation: any held card is legal.
+  const stockOpen = state.stock.length > 0 || state.trumpCard !== null;
+  if (stockOpen) return seat.hand;
+
+  // Stock closed / empty: strict trick-taking rules.
+  // 1. Follow suit if able; while following, a card that beats the led card
+  //    must be played if one exists.
+  const sameSuit = seat.hand.filter((card) => card.s === ledSuit);
+  if (sameSuit.length) {
+    const winners = sameSuit.filter(
+      (card) => trickScore(card, ledSuit, trump) > trickScore(ledCard, ledSuit, trump),
+    );
+    return winners.length ? winners : sameSuit;
+  }
+
+  // 2. No card of the led suit: play a trump if able.
+  const trumps = seat.hand.filter((card) => card.s === trump);
   if (trumps.length) return trumps;
+
+  // 3. Neither led suit nor trump: any card.
   return seat.hand;
 }
 
@@ -186,6 +208,12 @@ export function apply(state: S66State, seatIndex: number, action: S66Action): S6
       player.points += bonus;
       s.log = { key: 's66.log.marriage', vars: { name: player.name, n: bonus } };
     }
+  }
+
+  // A marriage can take the player to 66: declare immediately.
+  if (player.points >= 66) {
+    finish(s, seatIndex, 's66.log.declare');
+    return s;
   }
 
   player.hand = player.hand.filter((candidate) => cardId(candidate) !== action.cardId);

@@ -137,6 +137,15 @@ export function RouletteView({ state, me, act, cashOut, solo }: GameViewProps<RS
     return myBets.find((bet) => betKey(bet) === key)?.amount ?? 0;
   };
 
+  // Hot/cold statistics, computed from the spin history (never as predictions).
+  const hotCold = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const n of state.history) counts.set(n, (counts.get(n) ?? 0) + 1);
+    if (counts.size === 0) return { hot: null, cold: null };
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+    return { hot: sorted[0][0], cold: sorted[sorted.length - 1][0] };
+  }, [state.history]);
+
   const place = (kind: BetKind, n?: number) => {
     if (!seat || !betting) return;
     const key = betKey({ kind, n });
@@ -209,6 +218,16 @@ export function RouletteView({ state, me, act, cashOut, solo }: GameViewProps<RS
               </span>
             ))}
           </div>
+          {state.history.length > 0 ? (
+            <div className="rt-hot">
+              <span>
+                {t('rt.hot')}: {hotCold.hot ?? '—'}
+              </span>
+              <span>
+                {t('rt.cold')}: {hotCold.cold ?? '—'}
+              </span>
+            </div>
+          ) : null}
           {state.phase === 'result' && state.result !== null ? (
             <div className="rt-result">
               <span className={`rt-hist ${colorOf(state.result)}`}>{state.result}</span>

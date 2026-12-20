@@ -54,12 +54,15 @@ export interface PkState {
   showdown: PkShowdown[] | null;
   handNo: number;
   potWon: number;
+  /** Log entries for the hand history panel. */
+  history: PkLog[];
   /** Starting stack of the session (also the rebuy size). */
   initialChips: number;
   settings: {
     blindIncreaseEvery: number;
     actionTimer: number;
     rebuy: boolean;
+    deckStyle?: 'standard' | 'four';
   };
 }
 
@@ -102,6 +105,23 @@ function drawN(s: PkState, n: number): Card[] {
   return out;
 }
 
+/** Four-color deck: reds first, then blacks, each in ascending rank order. */
+function makeFourColorDeck(): Card[] {
+  const deck: Card[] = [];
+  for (const suit of ['h', 'd'] as Card['s'][]) {
+    for (let rank = 2; rank <= 14; rank++) deck.push({ r: rank, s: suit });
+  }
+  for (const suit of ['s', 'c'] as Card['s'][]) {
+    for (let rank = 2; rank <= 14; rank++) deck.push({ r: rank, s: suit });
+  }
+  return deck;
+}
+
+export function deckForStyle(style?: 'standard' | 'four'): Card[] {
+  if (style === 'four') return makeFourColorDeck();
+  return makeDeck();
+}
+
 function postBlind(s: PkState, index: number, amount: number) {
   const seat = s.seats[index];
   if (!seat) return;
@@ -132,7 +152,7 @@ function startHand(state: PkState): PkState {
     s.smallBlind *= 2;
     s.bigBlind *= 2;
   }
-  s.deck = shuffle(makeDeck());
+  s.deck = shuffle(deckForStyle(s.settings.deckStyle));
   s.board = [];
   s.showdown = null;
   s.winners = [];
@@ -212,11 +232,13 @@ export function create(seeds: SeatSeed[], rawSettings?: Partial<PokerSettings>):
     showdown: null,
     handNo: 0,
     potWon: 0,
+    history: [],
     initialChips: seeds.find((seed) => !seed.gone && seed.chips > 0)?.chips ?? 0,
     settings: {
       blindIncreaseEvery: settings.blindIncreaseEvery,
       actionTimer: settings.actionTimer,
       rebuy: settings.rebuy,
+      deckStyle: settings.deckStyle ?? 'standard',
     },
   };
   return startHand(state);
@@ -333,7 +355,9 @@ function advance(s: PkState): PkState {
 export function apply(state: PkState, seatIndex: number, action: PkAction): PkState {
   if (action.t === 'next') {
     if (state.phase !== 'handOver' || seatIndex !== 0) return state;
-    return startHand(state);
+    const next = startHand(state);
+    if (next.log) next.history = [...next.history, next.log];
+    return next;
   }
 
   if (action.t === 'rebuy') {
@@ -427,7 +451,11 @@ export function apply(state: PkState, seatIndex: number, action: PkAction): PkSt
     }
   }
 
-  return advance(s);
+  const next = advance(s);
+  if (next.log && next.log !== state.log) {
+    next.history = [...next.history, next.log];
+  }
+  return next;
 }
 
 /** Bot decision: strength + pot odds with a little randomness. */

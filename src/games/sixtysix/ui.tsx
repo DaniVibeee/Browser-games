@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useI18n } from '../../i18n';
 import type { GameViewProps } from '../core/types';
 import { GameBar } from '../../ui/GameBar';
@@ -14,6 +14,7 @@ const sortHand = (hand: Card[]) =>
 
 export function SixtySixView({ state, me, act }: GameViewProps<S66State, S66Action>) {
   const { t } = useI18n();
+  const [showOppPoints, setShowOppPoints] = useState(true);
   const mine = state.seats[me];
   const otherSeat = state.seats[me === 0 ? 1 : 0];
 
@@ -61,16 +62,15 @@ export function SixtySixView({ state, me, act }: GameViewProps<S66State, S66Acti
               {t('s66.tricks')}: <strong>{otherSeat.tricks}</strong>
             </span>
             <span className="s66-stat">
-              {t('s66.points')}: <strong>{otherSeat.points}</strong>
+              {t('s66.points')}: <strong>{showOppPoints ? otherSeat.points : '—'}</strong>
             </span>
           </span>
         </div>
 
-        <div className="s66-hand-back">
-          {Array.from({ length: otherSeat.hand.length }, (_, index) => (
-            <PlayingCard key={index} back size="sm" />
-          ))}
-          {otherSeat.hand.length === 0 ? <span className="muted tiny">—</span> : null}
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <button className="btn sm" onClick={() => setShowOppPoints((v) => !v)}>
+            {showOppPoints ? t('s66.hideOppPoints') : t('s66.showOppPoints')}
+          </button>
         </div>
 
         <div className="s66-center">
@@ -112,6 +112,13 @@ export function SixtySixView({ state, me, act }: GameViewProps<S66State, S66Acti
               ))
             )}
           </div>
+        </div>
+
+        <div className="s66-bottom">
+          {Array.from({ length: otherSeat.hand.length }, (_, index) => (
+            <PlayingCard key={index} back size="sm" />
+          ))}
+          {otherSeat.hand.length === 0 ? <span className="muted tiny">—</span> : null}
         </div>
 
         <div className="s66-log">

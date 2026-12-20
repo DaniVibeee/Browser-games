@@ -43,6 +43,8 @@ export interface PokerSettings {
   /** Seconds per action before auto check/fold (0 = off). */
   actionTimer: number;
   rebuy: boolean;
+  /** Deck style: 'four' groups the deck reds then blacks (four-color deck). */
+  deckStyle?: 'standard' | 'four';
 }
 
 export interface RouletteSettings {

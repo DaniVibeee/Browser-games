@@ -7,6 +7,7 @@ import { FlippableCard, HiddenCard, PlayingCard } from '../../ui/PlayingCard';
 import { sfx } from '../../sound/sound';
 import type { PkAction, PkSeat, PkState } from './logic';
 import { potTotal } from './logic';
+import { bestScore, categoryKey } from './eval';
 
 function SeatBadge({ seat, dealer, me, t }: { seat: PkSeat; dealer: boolean; me: boolean; t: (k: string) => string }) {
   return (
@@ -15,7 +16,7 @@ function SeatBadge({ seat, dealer, me, t }: { seat: PkSeat; dealer: boolean; me:
         <span className="avatar">{seat.name.slice(0, 1).toUpperCase() || '?'}</span>
         <span className="who">
           {me ? t('common.you') : seat.name}
-          {dealer ? <span className="pk-dealer">D</span> : null}
+          {dealer ? <span className="pk-dealer-btn">D</span> : null}
         </span>
       </span>
       <span className="chips">{formatCoins(seat.chips)}</span>
@@ -26,6 +27,10 @@ function SeatBadge({ seat, dealer, me, t }: { seat: PkSeat; dealer: boolean; me:
 export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, PkAction>) {
   const { t } = useI18n();
   const [raiseTo, setRaiseTo] = useState(0);
+  const [typedRaise, setTypedRaise] = useState('');
+  const [confirmAllIn, setConfirmAllIn] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showStrength, setShowStrength] = useState(true);
 
   const mine = state.seats[me];
   const myTurn = state.turn === me && state.phase !== 'handOver' && !mine?.folded && !mine?.allIn;
@@ -53,6 +58,33 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
 
   if (!mine) return null;
 
+  // Hand-strength hint (toggleable).
+  const strengthLabel = t(categoryKey(bestScore([...mine.cards, ...state.board])));
+
+  // Action timer ring support (only when the host enabled a timer).
+  const actionTimerOn = state.settings.actionTimer > 0;
+  const timerIndex = state.phase !== 'handOver' ? state.turn : -1;
+
+  const doAllIn = () => {
+    if (maxRaiseTo > state.currentBet && !confirmAllIn) {
+      setConfirmAllIn(true);
+      return;
+    }
+    setConfirmAllIn(false);
+    sfx('chip');
+    act({ t: 'allin' });
+  };
+
+  const requestRaise = () => {
+    if (raiseValue >= maxRaiseTo && maxRaiseTo > state.currentBet && !confirmAllIn) {
+      setConfirmAllIn(true);
+      return;
+    }
+    setConfirmAllIn(false);
+    sfx('chip');
+    act({ t: 'raise', to: raiseValue });
+  };
+
   return (
     <div className="game-shell">
       <GameBar
@@ -71,6 +103,7 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
       />
 
       <div className="table pk">
+        <div className="pk-oval" aria-hidden />
         <div className="pk-opponents">
           {state.seats.map((seat, index) =>
             index === me ? null : (
@@ -85,6 +118,12 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
                   .filter(Boolean)
                   .join(' ')}
               >
+                {timerIndex === index && actionTimerOn && !handOver ? (
+                  <span
+                    className="pk-timer-ring"
+                    style={{ '--pk-timer-dur': `${state.settings.actionTimer * 1000}ms` } as CSSProperties}
+                  />
+                ) : null}
                 <SeatBadge seat={seat} dealer={state.dealer === index} me={false} t={t} />
                 <div className="pk-cards">
                   {seat.cards.map((card, cardIndex) => {
@@ -120,10 +159,6 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
         </div>
 
         <div className="pk-middle">
-          <div className="pk-pot">
-            <span className="muted tiny">{t('poker.pot')}</span>
-            <strong>{formatCoins(pot || state.potWon)}</strong>
-          </div>
           <div className="pk-board">
             {Array.from({ length: 5 }, (_, index) => {
               const card = state.board[index];
@@ -138,6 +173,10 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
                 </span>
               );
             })}
+          </div>
+          <div className="pk-pot">
+            <span className="muted tiny">{t('poker.pot')}</span>
+            <strong>{formatCoins(pot || state.potWon)}</strong>
           </div>
           <div className="pk-log">{state.log ? t(state.log.key, state.log.vars) : ''}</div>
         </div>
@@ -178,6 +217,33 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
           </div>
         </div>
 
+        <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+          <button className="btn sm" onClick={() => setShowStrength((v) => !v)}>
+            {t('pk.handStrength')}: {showStrength ? strengthLabel : '—'}
+          </button>
+          <button className="btn sm" onClick={() => setShowHistory((v) => !v)}>
+            {t('pk.history')}
+          </button>
+        </div>
+        {confirmAllIn ? (
+          <p className="hint" style={{ marginTop: 8 }}>
+            {t('pk.confirmAllIn')}
+          </p>
+        ) : null}
+        {showHistory ? (
+          <div className="pk-history">
+            {state.history.length === 0 ? (
+              <span className="muted small">{t('common.waiting')}</span>
+            ) : (
+              state.history.slice(-12).reverse().map((entry, i) => (
+                <div key={`${entry.key}-${i}`} className="entry">
+                  {t(entry.key, entry.vars)}
+                </div>
+              ))
+            )}
+          </div>
+        ) : null}
+
         {handOver ? (
           <div className="row" style={{ marginTop: 12, flexWrap: 'wrap' }}>
             <span className="muted small">
@@ -205,84 +271,105 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
           </div>
         ) : myTurn ? (
           <div className="pk-controls">
-            <div className="btn-row">
-              <button
-                className="btn"
-                onClick={() => {
-                  sfx('swish');
-                  act({ t: 'fold' });
-                }}
-              >
-                {t('poker.fold')}
-              </button>
-              {toCall > 0 ? (
+            <div className="pk-actionbar">
+              <div className="btn-row">
                 <button
-                  className="btn primary"
+                  className="btn act-fold"
                   onClick={() => {
-                    sfx('chip');
-                    act({ t: 'call' });
+                    sfx('swish');
+                    act({ t: 'fold' });
                   }}
                 >
-                  {t('poker.call')} {formatCoins(Math.min(toCall, mine.chips))}
+                  {t('poker.fold')}
                 </button>
-              ) : (
-                <button
-                  className="btn primary"
-                  onClick={() => {
-                    sfx('click');
-                    act({ t: 'check' });
-                  }}
-                >
-                  {t('poker.check')}
-                </button>
-              )}
-              <button
-                className="btn gold"
-                onClick={() => {
-                  sfx('chip');
-                  act({ t: 'allin' });
-                }}
-              >
-                {t('common.allIn')}
-              </button>
-            </div>
-
-            {canRaise ? (
-              <div className="pk-raise">
-                <input
-                  type="range"
-                  min={minRaiseTo}
-                  max={maxRaiseTo}
-                  step={10}
-                  value={raiseValue}
-                  onChange={(event) => setRaiseTo(Number(event.target.value))}
-                />
-                <div className="row" style={{ gap: 8 }}>
+                {toCall > 0 ? (
                   <button
-                    className="btn sm"
-                    onClick={() => setRaiseTo(Math.min(maxRaiseTo, state.currentBet + Math.round(pot / 2)))}
-                  >
-                    ½ {t('poker.pot')}
-                  </button>
-                  <button
-                    className="btn sm"
-                    onClick={() => setRaiseTo(Math.min(maxRaiseTo, state.currentBet + pot))}
-                  >
-                    {t('poker.pot')}
-                  </button>
-                  <span className="spacer" />
-                  <button
-                    className="btn primary sm"
+                    className="btn act-check"
                     onClick={() => {
                       sfx('chip');
-                      act({ t: 'raise', to: raiseValue });
+                      act({ t: 'call' });
                     }}
                   >
+                    {t('poker.call')} {formatCoins(Math.min(toCall, mine.chips))}
+                  </button>
+                ) : (
+                  <button
+                    className="btn act-check"
+                    onClick={() => {
+                      sfx('click');
+                      act({ t: 'check' });
+                    }}
+                  >
+                    {t('poker.check')}
+                  </button>
+                )}
+                {canRaise ? (
+                  <button className="btn act-raise" onClick={requestRaise}>
                     {t('poker.raise')} {formatCoins(raiseValue)}
                   </button>
-                </div>
+                ) : null}
+                <button className="btn" onClick={doAllIn}>
+                  {t('common.allIn')}
+                </button>
               </div>
-            ) : null}
+
+              {canRaise ? (
+                <div className="pk-raise">
+                  <input
+                    type="range"
+                    min={minRaiseTo}
+                    max={maxRaiseTo}
+                    step={10}
+                    value={raiseValue}
+                    onChange={(event) => setRaiseTo(Number(event.target.value))}
+                  />
+                  <div className="pk-raise-presets">
+                    <button className="pill" onClick={() => setRaiseTo(minRaiseTo)}>
+                      {t('pk.presetMin')}
+                    </button>
+                    <button
+                      className="pill"
+                      onClick={() => setRaiseTo(Math.min(maxRaiseTo, state.currentBet + Math.round(pot / 2)))}
+                    >
+                      {t('pk.presetHalfPot')}
+                    </button>
+                    <button
+                      className="pill"
+                      onClick={() => setRaiseTo(Math.min(maxRaiseTo, state.currentBet + Math.round((pot * 2) / 3)))}
+                    >
+                      {t('pk.presetTwoThirdsPot')}
+                    </button>
+                    <button
+                      className="pill"
+                      onClick={() => setRaiseTo(Math.min(maxRaiseTo, state.currentBet + pot))}
+                    >
+                      {t('pk.presetPot')}
+                    </button>
+                    <button className="pill" onClick={() => setRaiseTo(maxRaiseTo)}>
+                      {t('pk.presetAllIn')}
+                    </button>
+                  </div>
+                  <div className="pk-raise-typed">
+                    <input
+                      type="number"
+                      min={minRaiseTo}
+                      max={maxRaiseTo}
+                      value={typedRaise}
+                      onChange={(event) => {
+                        setTypedRaise(event.target.value);
+                        const n = Number(event.target.value);
+                        if (Number.isFinite(n) && n >= minRaiseTo && n <= maxRaiseTo) {
+                          setRaiseTo(Math.floor(n));
+                        }
+                      }}
+                    />
+                    <span className="muted small">
+                      {t('pk.raiseTo')} {formatCoins(raiseValue)}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+            </div>
           </div>
         ) : (
           <p className="hint" style={{ marginTop: 10 }}>

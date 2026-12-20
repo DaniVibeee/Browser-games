@@ -43,14 +43,64 @@ export interface S66State {
   log: S66Log | null;
   pot: number;
   lastTrickWinner: number | null;
+  /** The stock was closed early by a player (no more draws, strict play). */
+  closed: boolean;
+  closer: number | null;
+  /** Santase match score (game points) accumulated across hands, first to 11. */
+  matchScore: [number, number];
+  /** Game points the winner earned on the most recent finished hand. */
+  lastGamePoints: number | null;
+  /** Variant: marriages may only be declared when leading the Queen (not King). */
+  declareQueenOnly: boolean;
 }
 
-export type S66Action = { t: 'play'; cardId: string } | { t: 'declare' };
+export type S66Action =
+  | { t: 'play'; cardId: string }
+  | { t: 'declare' }
+  | { t: 'swap9' }
+  | { t: 'close' }
+  | { t: 'setDeclareQueenOnly'; value: boolean };
+
+/** First to this many Santase game points wins the match. */
+export const MATCH_TARGET = 11;
+
+/**
+ * Santase game points awarded to the winner of a hand, based on the loser:
+ *  - loser took no tricks at all (a "march"): 3
+ *  - loser won at least one trick but scored under 33 card points: 2
+ *  - loser reached 33+ card points: 1
+ */
+export function gamePointsFor(loserPoints: number, loserTricks: number): 1 | 2 | 3 {
+  if (loserTricks <= 0) return 3;
+  if (loserPoints < 33) return 2;
+  return 1;
+}
+
+/** Returns a new match-score tuple with `winner` awarded `points`. */
+export function addGamePoints(
+  score: [number, number],
+  winner: number,
+  points: number,
+): [number, number] {
+  const next: [number, number] = [score[0], score[1]];
+  if (winner === 0 || winner === 1) next[winner] += points;
+  return next;
+}
+
+/** Seat that has reached the match target, or null while the match continues. */
+export function matchWinner(score: [number, number], target = MATCH_TARGET): number | null {
+  if (score[0] >= target) return 0;
+  if (score[1] >= target) return 1;
+  return null;
+}
 
 const clone = (s: S66State): S66State => structuredClone(s);
 
-export function create(seeds: SeatSeed[], pot: number): S66State {
+export function create(seeds: SeatSeed[], pot: number, rawSettings?: unknown): S66State {
   const deck = shuffle(makeDeck(S66_RANKS));
+  const opts = (rawSettings && typeof rawSettings === 'object' ? rawSettings : {}) as {
+    declareQueenOnly?: boolean;
+  };
   const seats: S66Seat[] = seeds.map((seed) => ({
     name: seed.name,
     hand: [],
@@ -82,6 +132,11 @@ export function create(seeds: SeatSeed[], pot: number): S66State {
     log: null,
     pot: Math.max(0, Math.floor(pot) || 0),
     lastTrickWinner: null,
+    closed: false,
+    closer: null,
+    matchScore: [0, 0],
+    lastGamePoints: null,
+    declareQueenOnly: opts.declareQueenOnly === true,
   };
 }
 
@@ -140,6 +195,14 @@ function trickScore(card: Card, led: Card['s'], trump: Card['s']): number {
 function finish(s: S66State, winner: number, key = 's66.log.win') {
   s.phase = 'over';
   s.winner = winner;
+
+  // Santase match (game) points: score the hand winner against the loser.
+  const loser = winner === 0 ? 1 : 0;
+  const loserSeat = s.seats[loser];
+  const gp = loserSeat ? gamePointsFor(loserSeat.points, loserSeat.tricks) : 1;
+  s.lastGamePoints = gp;
+  s.matchScore = addGamePoints(s.matchScore, winner, gp);
+
   // Each seat keeps the stack it started with (starting chips − stake); the
   // winner takes the whole pot once. Total chips stay conserved.
   s.seats[winner].chips += s.pot;
@@ -172,8 +235,13 @@ function resolveTrick(s: S66State): S66State {
   s.turn = winIndex.seat;
 
   if (s.seats.every((seat) => seat.hand.length === 0)) {
+    // The final trick of the hand (stock and hands exhausted): its winner
+    // receives the +10 last-trick bonus before the deal is scored.
+    const lastWinner = s.lastTrickWinner ?? winIndex.seat;
+    s.seats[lastWinner].points += 10;
+
     const [a, b] = s.seats;
-    let winner = s.lastTrickWinner ?? 0;
+    let winner = lastWinner;
     if (a.points !== b.points) winner = a.points > b.points ? 0 : 1;
     finish(s, winner, 's66.log.end');
   }
@@ -184,12 +252,57 @@ export function apply(state: S66State, seatIndex: number, action: S66Action): S6
   if (state.phase !== 'playing') return state;
   const seat = state.seats[seatIndex];
   if (!seat || seat.gone) return state;
+
+  // Variant toggle: the host / solo player (seat 0) may flip this regardless of turn.
+  if (action.t === 'setDeclareQueenOnly') {
+    if (seatIndex !== 0) return state;
+    const s = clone(state);
+    s.declareQueenOnly = action.value === true;
+    return s;
+  }
+
   if (state.turn !== seatIndex) return state;
 
   if (action.t === 'declare') {
     if (seat.points < 66) return state;
     const s = clone(state);
     finish(s, seatIndex, 's66.log.declare');
+    return s;
+  }
+
+  // Swap the 9 of trumps for the face-up trump card. Allowed only when leading
+  // (empty trick), while the stock is open, and holding the trump 9. Does not
+  // consume the lead.
+  if (action.t === 'swap9') {
+    if (state.trick.length !== 0 || state.closed) return state;
+    if (!(state.stock.length > 0 || state.trumpCard !== null)) return state;
+    const nineId = `9${state.trumpSuit}`;
+    if (!state.trumpCard || !state.seats[seatIndex].hand.some((c) => cardId(c) === nineId)) {
+      return state;
+    }
+    const s = clone(state);
+    const p = s.seats[seatIndex];
+    const idx = p.hand.findIndex((c) => cardId(c) === nineId);
+    if (idx < 0 || !s.trumpCard) return state;
+    const [nineCard] = p.hand.splice(idx, 1);
+    const trump = s.trumpCard;
+    p.hand.push(trump);
+    s.trumpCard = nineCard; // the 9 becomes the face-up card drawn last
+    s.log = { key: 's66.log.swap9', vars: { name: p.name } };
+    return s;
+  }
+
+  // Close the stock: no more draws; the remaining stock/trump are set aside and
+  // strict follow-suit (must follow, trump or beat) applies to the endgame.
+  if (action.t === 'close') {
+    if (state.trick.length !== 0 || state.closed) return state;
+    if (!(state.stock.length > 0 || state.trumpCard !== null)) return state;
+    const s = clone(state);
+    s.closed = true;
+    s.closer = seatIndex;
+    s.stock = [];
+    s.trumpCard = null;
+    s.log = { key: 's66.log.close', vars: { name: s.seats[seatIndex].name } };
     return s;
   }
 
@@ -200,13 +313,19 @@ export function apply(state: S66State, seatIndex: number, action: S66Action): S6
   const s = clone(state);
   const player = s.seats[seatIndex];
 
-  // Marriage: K+Q in hand pays 20, or 40 in trumps.
-  if (card.r === 13 || card.r === 12) {
-    const partnerRank = card.r === 13 ? 12 : 13;
-    if (player.hand.some((other) => other.s === card.s && other.r === partnerRank)) {
-      const bonus = card.s === s.trumpSuit ? 40 : 20;
-      player.points += bonus;
-      s.log = { key: 's66.log.marriage', vars: { name: player.name, n: bonus } };
+  // Marriage: K+Q in hand pays 20, or 40 in trumps. In "Queen only" mode a
+  // King lead does not declare; the player must lead the Queen holding the King.
+  const isKing = card.r === 13;
+  const isQueen = card.r === 12;
+  if (isKing || isQueen) {
+    const kingLeadBlocked = s.declareQueenOnly && isKing;
+    if (!kingLeadBlocked) {
+      const partnerRank = isKing ? 12 : 13;
+      if (player.hand.some((other) => other.s === card.s && other.r === partnerRank)) {
+        const bonus = card.s === s.trumpSuit ? 40 : 20;
+        player.points += bonus;
+        s.log = { key: 's66.log.marriage', vars: { name: player.name, n: bonus } };
+      }
     }
   }
 
@@ -253,7 +372,7 @@ export const module: GameModule<S66State, S66Action> = {
   id: 'sixtysix',
   optimistic: true,
   create(seeds, opts) {
-    return create(seeds, opts.pot);
+    return create(seeds, opts.pot, opts.settings);
   },
   apply,
   isOver(state) {

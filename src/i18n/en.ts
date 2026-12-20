@@ -482,11 +482,26 @@ export const en: Record<string, string> = {
   'rt.cold': 'Cold',
   's66.showOppPoints': 'Show opponent points',
   's66.hideOppPoints': 'Hide opponent points',
+  's66.swap9': 'Swap 9',
+  's66.close': 'Close deck',
+  's66.closed': 'Deck closed',
+  's66.log.swap9': '{name} swaps the 9 for the trump',
+  's66.log.close': '{name} closes the deck',
+  's66.queenOnly': 'Queen only',
+  's66.allowKing': 'Q + King',
+  's66.declareModeHint': 'Marriage declaration: only when leading the Queen, or with Queen and King',
   'one.dirArrow': 'Direction',
   'one.bigOneHint': 'You have one card left — say One!',
 
   'common.loading': 'Loading…',
   'error.title': 'Something went wrong',
   'error.message': 'The game hit an unexpected error. You can go back to the menu and start again.',
+
+  'ludo.rollAgain': 'Roll again — 6!',
+  'ludo.autoMove': 'Auto-move when there is a single legal move',
+  'ludo.speed': 'Dice speed',
+  'ludo.speedNormal': 'Normal',
+  'ludo.speedFast': 'Fast',
+  'ludo.speedInstant': 'Instant',
 };
 

@@ -147,6 +147,31 @@ export type LudoAction = { t: 'roll' } | { t: 'move'; piece: string };
 
 const clone = (s: LudoState): LudoState => structuredClone(s);
 
+/**
+ * Unbiased fair die (1-6) backed by the platform CSPRNG. Rejection sampling
+ * drops the top `256 - 252 = 4` byte values so every face is equally likely
+ * (no modulo bias).
+ */
+export function secureDie(): number {
+  const bytes = new Uint8Array(1);
+  const limit = 252; // largest multiple of 6 that fits in a byte
+  let value = 0;
+  do {
+    globalThis.crypto.getRandomValues(bytes);
+    value = bytes[0];
+  } while (value >= limit);
+  return (value % 6) + 1;
+}
+
+// Die source used by the reducer. Defaults to fair crypto; tests override it
+// deterministically via __setDieRngForTest.
+let dieRng: () => number = secureDie;
+
+/** Test-only seam: override the die source; pass null to restore crypto. */
+export function __setDieRngForTest(fn: (() => number) | null): void {
+  dieRng = fn ?? secureDie;
+}
+
 /** Two players sit opposite each other; three use three corners. */
 export function colorsForSeats(count: number): number[] {
   if (count <= 1) return [0];
@@ -267,7 +292,7 @@ export function apply(state: LudoState, seatIndex: number, action: LudoAction): 
   if (action.t === 'roll') {
     if (state.phase !== 'rolling') return state;
     const s = clone(state);
-    const dice = 1 + Math.floor(Math.random() * 6);
+    const dice = dieRng();
     s.dice = dice;
     s.sixStreak = dice === 6 ? s.sixStreak + 1 : 0;
 

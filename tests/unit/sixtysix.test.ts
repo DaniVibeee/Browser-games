@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { Card, Suit } from '../../src/games/core/cards';
 import {
+  addGamePoints,
   apply,
   cardId,
   cardPoints,
   create,
+  gamePointsFor,
   legalCards,
+  matchWinner,
   module,
   S66_RANKS,
   type S66Action,
@@ -136,8 +139,9 @@ describe('sixty-six rules', () => {
     s = apply(s, 0, { t: 'play', cardId: '14s' });
     expect(s.phase).toBe('over');
     expect(s.winner).toBe(0);
-    expect(s.seats[0].points).toBe(40 + 21);
-    expect(s.seats[0].chips).toBe(300); // 100 stack + 200 pot
+    // 40 start + 21 trick points + 10 last-trick bonus.
+    expect(s.seats[0].points).toBe(40 + 21 + 10);
+    expect(s.seats[0].chips).toBe(300);
     expect(s.seats[1].chips).toBe(100);
   });
 
@@ -171,6 +175,135 @@ describe('sixty-six rules', () => {
     expect(next.phase).toBe('over');
     expect(next.winner).toBe(0);
     expect(next.seats[0].chips).toBe(300); // 100 stack + 200 pot
+  });
+});
+
+describe('sixty-six Santase rules: swap9, close, game points, match', () => {
+  it('swap9: exchanges the trump 9 for the face-up trump only when leading with stock open', () => {
+    // Trump diamonds; seat 0 leads an empty trick and holds 9♦; face-up trump is K♦.
+    const s = scene({
+      hands: [
+        [card(9, 'd'), card(14, 's'), card(10, 'h')],
+        [card(9, 'c')],
+      ],
+      trick: [],
+      turn: 0,
+      trump: 'd',
+    });
+    s.trumpCard = card(13, 'd');
+    s.stock = [card(11, 's')];
+
+    expect(s.seats[0].hand.map(cardId)).toContain('9d');
+
+    const out = apply(s, 0, { t: 'swap9' });
+    expect(out).not.toBe(s); // accepted -> new state
+
+    const hand = out.seats[0].hand.map(cardId);
+    expect(hand).toContain('13d'); // received the face-up trump
+    expect(hand).not.toContain('9d'); // gave the 9 away
+    expect(out.trumpCard).not.toBeNull();
+    expect(cardId(out.trumpCard!)).toBe('9d'); // the 9 is now the face-up card
+    expect(out.turn).toBe(0); // swapping does not consume the lead
+  });
+
+  it('close: ends the stock early, clears draws, and rejects a second close / swap', () => {
+    const s = scene({
+      hands: [
+        [card(14, 's'), card(10, 'h')],
+        [card(9, 'c'), card(11, 'd')],
+      ],
+      trick: [],
+      turn: 0,
+      trump: 'h',
+    });
+    s.stock = [card(13, 'c'), card(12, 'd')];
+    s.trumpCard = card(11, 'c');
+
+    const out = apply(s, 0, { t: 'close' });
+    expect(out).not.toBe(s);
+    expect(out.closed).toBe(true);
+    expect(out.closer).toBe(0);
+    expect(out.stock).toEqual([]);
+    expect(out.trumpCard).toBeNull();
+    expect(out.turn).toBe(0); // lead retained
+
+    // Already closed: close and swap9 are both no-ops (same state reference).
+    expect(apply(out, 0, { t: 'close' })).toBe(out);
+    expect(apply(out, 0, { t: 'swap9' })).toBe(out);
+  });
+
+  it('gamePointsFor: 1 for 33+, 2 for under 33 with a trick, 3 for no tricks', () => {
+    expect(gamePointsFor(40, 2)).toBe(1);
+    expect(gamePointsFor(33, 1)).toBe(1);
+    expect(gamePointsFor(66, 5)).toBe(1);
+
+    expect(gamePointsFor(32, 1)).toBe(2);
+    expect(gamePointsFor(0, 3)).toBe(2); // under 33 and did win tricks
+    expect(gamePointsFor(30, 4)).toBe(2);
+
+    expect(gamePointsFor(0, 0)).toBe(3); // no tricks at all -> march
+    expect(gamePointsFor(20, 0)).toBe(3);
+  });
+
+  it('match: the first seat to reach 11 game points wins', () => {
+    let score: [number, number] = [0, 0];
+    expect(matchWinner(score)).toBeNull();
+
+    // Seat 0 earns 3 + 3 + 2 + 3 = 11 across hands.
+    for (const gp of [3, 3, 2, 3]) score = addGamePoints(score, 0, gp);
+    expect(score[0]).toBe(11);
+    expect(matchWinner(score)).toBe(0);
+
+    let other: [number, number] = [9, 10];
+    expect(matchWinner(other)).toBeNull();
+    other = addGamePoints(other, 1, 1); // 10 + 1 = 11
+    expect(other[1]).toBe(11);
+    expect(matchWinner(other)).toBe(1);
+  });
+
+  it('declareQueenOnly: a King lead is blocked, a Queen lead still declares', () => {
+    // Queen-only variant, trump spades; K♥+Q♥ is a non-trump (20) marriage.
+    const qOnly = scene({
+      hands: [
+        [card(13, 'h'), card(12, 'h'), card(9, 's')],
+        [card(9, 'c')],
+      ],
+      trick: [],
+      turn: 0,
+      trump: 's',
+    });
+    qOnly.declareQueenOnly = true;
+
+    // Leading the King while holding the Queen: blocked -> no marriage points.
+    const kingLed = apply(qOnly, 0, { t: 'play', cardId: '13h' });
+    expect(kingLed.seats[0].points).toBe(0);
+
+    // Leading the Queen while holding the King: allowed -> 20 marriage.
+    const qOnly2 = scene({
+      hands: [
+        [card(12, 'h'), card(13, 'h'), card(9, 's')],
+        [card(9, 'c')],
+      ],
+      trick: [],
+      turn: 0,
+      trump: 's',
+    });
+    qOnly2.declareQueenOnly = true;
+    const queenLed = apply(qOnly2, 0, { t: 'play', cardId: '12h' });
+    expect(queenLed.seats[0].points).toBe(20);
+
+    // Default (Queen + King both allowed): the King lead declares as before.
+    const both = scene({
+      hands: [
+        [card(13, 'h'), card(12, 'h'), card(9, 's')],
+        [card(9, 'c')],
+      ],
+      trick: [],
+      turn: 0,
+      trump: 's',
+    });
+    const kingDefault = apply(both, 0, { t: 'play', cardId: '13h' });
+    expect(kingDefault.seats[0].points).toBe(20);
   });
 });
 

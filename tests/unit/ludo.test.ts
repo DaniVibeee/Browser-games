@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  __setDieRngForTest,
   absoluteCell,
   apply,
   colorsForSeats,
@@ -7,6 +8,7 @@ import {
   legalMoves,
   module,
   SAFE_CELLS,
+  secureDie,
   START_INDEX,
   HOME_POS,
   type LudoAction,
@@ -31,7 +33,30 @@ function movingState(seats = 2, chips = 100): LudoState {
   return s;
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  __setDieRngForTest(null);
+});
+
+describe('ludo secure dice RNG', () => {
+  it('secureDie always returns an integer from 1 to 6', () => {
+    for (let i = 0; i < 300; i++) {
+      const n = secureDie();
+      expect(Number.isInteger(n)).toBe(true);
+      expect(n).toBeGreaterThanOrEqual(1);
+      expect(n).toBeLessThanOrEqual(6);
+    }
+  });
+
+  it('the roll action uses the injected die source', () => {
+    __setDieRngForTest(() => 6);
+    const s = create(bots(2), 200);
+    place(s, 0, 0, 10); // a piece on the track so the roll is actionable
+    const rolled = apply(s, 0, { t: 'roll' });
+    expect(rolled.dice).toBe(6);
+    expect(rolled.phase).toBe('moving');
+  });
+});
 
 describe('ludo setup & dice', () => {
   it('creates four pieces per seat in the yard and assigns colours', () => {
@@ -58,7 +83,7 @@ describe('ludo setup & dice', () => {
   });
 
   it('with no legal move the turn passes automatically', () => {
-    vi.spyOn(Math, 'random').mockReturnValue(0); // dice = 1, nothing can leave the yard
+    __setDieRngForTest(() => 1); // dice = 1, nothing can leave the yard
     const s = create(bots(2), 200);
     const next = apply(s, 0, { t: 'roll' });
     expect(next.turn).toBe(1);
@@ -143,7 +168,7 @@ describe('ludo movement rules', () => {
   });
 
   it('three consecutive sixes forfeit the turn', () => {
-    vi.spyOn(Math, 'random').mockReturnValue(0.99); // dice = 6
+    __setDieRngForTest(() => 6); // dice = 6
     const s = create(bots(2), 200);
     place(s, 0, 0, 10);
 
@@ -186,7 +211,7 @@ describe('ludo movement rules', () => {
     expect(left.winner).toBe(1);
     expect(left.seats[1].chips).toBe(300); // 100 stack + 200 pot
 
-    vi.spyOn(Math, 'random').mockReturnValue(0.5); // dice = 4
+    __setDieRngForTest(() => 4); // dice = 4
     const three = create(bots(3), 300);
     place(three, 0, 0, 5);
     const afterLeave = module.removeSeat!(three, 1);

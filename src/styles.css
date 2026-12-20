@@ -5081,3 +5081,270 @@ button.sol-slot {
   color: rgba(234, 246, 240, 0.8);
   margin-bottom: 4px;
 }
+
+/* ============================================================
+   Ludo rework: turn clarity, corner dice, prefs, reactions
+   ============================================================ */
+
+.ludo-turn-banner {
+  text-align: center;
+  font-weight: 800;
+  font-size: 15px;
+  letter-spacing: 0.02em;
+  padding: 8px 14px;
+  border-radius: var(--r-pill);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #eaf6f0;
+  animation: ludoBannerPulse 1.6s ease-in-out infinite alternate;
+}
+.ludo-turn-banner.you {
+  border-color: var(--gold);
+  color: var(--accent-2);
+  box-shadow: 0 0 0 2px rgba(243, 198, 90, 0.18);
+}
+.ludo-again {
+  color: var(--mint);
+  font-weight: 800;
+}
+@keyframes ludoBannerPulse {
+  from { opacity: 0.85; }
+  to { opacity: 1; }
+}
+
+.ludo-yard.active {
+  animation: ludoYardPulse 1.4s ease-in-out infinite alternate;
+}
+@keyframes ludoYardPulse {
+  from { box-shadow: 0 0 0 2px rgba(243, 198, 90, 0.5), 0 0 10px rgba(243, 198, 90, 0.2); }
+  to { box-shadow: 0 0 0 2px var(--gold), 0 0 26px rgba(243, 198, 90, 0.45); }
+}
+
+.ludo-yard-die {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  font-weight: 900;
+  font-size: 13px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-variant-numeric: tabular-nums;
+}
+.ludo-yard-die.active {
+  background: linear-gradient(180deg, #f8fafc, #dbe3ee);
+  color: #101a26;
+  border-color: #fff;
+  animation: ludoDieWobble 1.1s ease-in-out infinite;
+}
+@keyframes ludoDieWobble {
+  0%, 100% { transform: rotate(0); }
+  25% { transform: rotate(-12deg) scale(1.08); }
+  75% { transform: rotate(10deg) scale(1.08); }
+}
+
+.ludo-piece.active-seat {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35), 0 0 14px rgba(255, 255, 255, 0.25);
+}
+.ludo-seat:not(.active) {
+  opacity: 0.62;
+}
+.ludo-seat.active {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 2px rgba(243, 198, 90, 0.18);
+}
+
+.ludo-roll-btn {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ludo-roll-btn:active {
+  cursor: grabbing;
+}
+.ludo-roll-btn .ludo-dice {
+  margin: 0;
+}
+
+.ludo-pref {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.ludo-pref select {
+  min-height: 38px;
+  border-radius: 10px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  padding: 4px 8px;
+}
+.ludo-react {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.ludo-reaction-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+.ludo-reaction-pop {
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  font-size: 22px;
+  animation: ludoReactFloat 1.4s ease-out forwards;
+}
+@keyframes ludoReactFloat {
+  0% { opacity: 0; transform: translate(-50%, 6px) scale(0.6); }
+  20% { opacity: 1; transform: translate(-50%, -6px) scale(1.1); }
+  100% { opacity: 0; transform: translate(-50%, -46px) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ludo-turn-banner,
+  .ludo-yard.active,
+  .ludo-yard-die.active,
+  .ludo-reaction-pop {
+    animation: none !important;
+  }
+}
+
+/* ============================================================
+   Ludo wooden reference board — flat 2D visual fix (view layer)
+   Geometry/coordinates stay untouched; these only restyle.
+   ============================================================ */
+
+/* Warm wooden frame replacing the dark navy board. */
+.ludo-board {
+  background:
+    radial-gradient(120% 120% at 50% 0%, rgba(255, 235, 200, 0.10), transparent 55%),
+    linear-gradient(135deg, #9c6b3f 0%, #7c4f2a 42%, #8a5a30 68%, #6b4222 100%);
+  border: 6px solid #5f3a1e;
+  border-radius: 18px;
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 220, 170, 0.18),
+    inset 0 -30px 60px rgba(0, 0, 0, 0.22),
+    0 14px 34px rgba(0, 0, 0, 0.45);
+}
+
+/* Corner yards read as clean colored panels with 2x2 slot rings. */
+.ludo-yard {
+  border-radius: 12px;
+  border-width: 2px;
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.18);
+}
+.ludo-slot {
+  position: absolute;
+  width: 26%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 2px dashed rgba(255, 255, 255, 0.30);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+/* Crisp light track cells against the wood frame. */
+.ludo-board .ludo-cell {
+  background: #f4e8d2;
+  border: 1px solid rgba(120, 80, 40, 0.28);
+  border-radius: 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+/* Colored entry/start squares get a bright inner ring. */
+.ludo-board .ludo-cell.start {
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 255, 255, 0.55),
+    inset 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+/* Home-stretch lanes: gentle inset separation. */
+.ludo-board .ludo-cell.home {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+
+/* Safe / star squares: warm gold tile + clear star marker. */
+.ludo-board .ludo-cell.safe {
+  background: #ffe6a8;
+  box-shadow: inset 0 0 0 1px rgba(150, 100, 20, 0.35);
+}
+.ludo-board .ludo-cell.safe::after {
+  content: "★";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: clamp(8px, 2.5vw, 14px);
+  line-height: 1;
+  color: #8a5a12;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+
+/* Center finish: four triangles matching the arm lanes
+   (top=Yellow, right=Red, bottom=Blue, left=Green). */
+.ludo-board .ludo-center {
+  opacity: 1;
+  border-radius: 6px;
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 255, 255, 0.55),
+    0 2px 8px rgba(0, 0, 0, 0.3);
+  background: conic-gradient(
+    from 0deg,
+    #e0b13a 0deg 45deg,
+    #e05252 45deg 135deg,
+    #4d8fe0 135deg 225deg,
+    #46b06a 225deg 315deg,
+    #e0b13a 315deg 360deg
+  );
+}
+
+/* Tokens: a touch more definition; keep the movable pulse. */
+.ludo-piece {
+  box-shadow:
+    0 2px 5px rgba(0, 0, 0, 0.5),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.25);
+}
+
+/* Readable active corner die (inactive corners render no box). */
+.ludo-yard-die {
+  min-width: 24px;
+  height: 24px;
+  font-size: 14px;
+}
+
+/* Responsive safety: no clipping / overflow at phone and desktop widths. */
+@media (max-width: 560px) {
+  .ludo-turn-banner {
+    font-size: 13.5px;
+    padding: 6px 10px;
+  }
+  .ludo-seats {
+    gap: 6px;
+  }
+  .ludo-seat {
+    font-size: 11.5px;
+    padding: 4px 8px;
+  }
+  .ludo-prefs {
+    gap: 8px;
+  }
+  .ludo-board {
+    border-width: 4px;
+    border-radius: 14px;
+  }
+}

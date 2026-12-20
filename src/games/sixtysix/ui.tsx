@@ -21,6 +21,14 @@ export function SixtySixView({ state, me, act }: GameViewProps<S66State, S66Acti
   const myTurn = state.phase === 'playing' && state.turn === me;
   const legal = new Set(mine ? legalCards(state, me).map(cardId) : []);
   const canDeclare = myTurn && !!mine && mine.points >= 66;
+
+  // Lead-time stock actions (only while it is your lead and the stock is open).
+  const leading = myTurn && state.trick.length === 0;
+  const stockOpen = state.stock.length > 0 || state.trumpCard !== null;
+  const trumpNineId = mine ? `9${state.trumpSuit}` : '';
+  const hasTrumpNine = !!mine && mine.hand.some((c) => cardId(c) === trumpNineId);
+  const canSwap9 = leading && stockOpen && !state.closed && hasTrumpNine && !!state.trumpCard;
+  const canClose = leading && stockOpen && !state.closed;
   const trickNo = state.seats.reduce((sum, seat) => sum + seat.tricks, 0);
 
   // Sound cues: a new card in hand, a card hitting the trick.
@@ -135,6 +143,32 @@ export function SixtySixView({ state, me, act }: GameViewProps<S66State, S66Acti
             {t('s66.tricks')}: <strong>{mine.tricks}</strong>
           </span>
           <span className="spacer" />
+          {state.closed ? <span className="badge">{t('s66.closed')}</span> : null}
+          {canSwap9 ? (
+            <button
+              className="btn sm"
+              onClick={() => {
+                sfx('chip');
+                act({ t: 'swap9' });
+              }}
+            >
+              {t('s66.swap9')}
+            </button>
+          ) : null}
+          {canClose ? (
+            <button className="btn sm" onClick={() => act({ t: 'close' })}>
+              {t('s66.close')}
+            </button>
+          ) : null}
+          {me === 0 ? (
+            <button
+              className="btn ghost sm"
+              title={t('s66.declareModeHint')}
+              onClick={() => act({ t: 'setDeclareQueenOnly', value: !state.declareQueenOnly })}
+            >
+              {state.declareQueenOnly ? t('s66.allowKing') : t('s66.queenOnly')}
+            </button>
+          ) : null}
           {canDeclare ? (
             <button className="btn gold sm" onClick={() => act({ t: 'declare' })}>
               {t('s66.declare')}

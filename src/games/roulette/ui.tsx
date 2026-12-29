@@ -5,13 +5,66 @@ import type { GameViewProps } from '../core/types';
 import { GameBar } from '../../ui/GameBar';
 import { motionScale, usePrefs } from '../../settings/prefs';
 import { sfx } from '../../sound/sound';
-import type { BetKind, RAction, RBet, RState } from './logic';
-import { betKey, betTotal, colorOf, payoutOf } from './logic';
+import type { BetKind, CallId, RAction, RBet, RState } from './logic';
+import {
+  betKey,
+  betTotal,
+  CALL_UNITS,
+  callNumbers,
+  colorOf,
+  payoutOf,
+  WHEEL_ORDER,
+} from './logic';
 
 const SEGMENTS = 37;
 const SEG_ANGLE = 360 / SEGMENTS;
 
 const DENOMS = [1, 5, 10, 25, 100];
+const CALL_IDS: Exclude<CallId, 'neighbors'>[] = ['voisins', 'tiers', 'orphelins'];
+const FAV_STORAGE_KEY = 'cointable.roulette.favorites.v1';
+
+interface Favorite {
+  id: string;
+  bets: RBet[];
+}
+
+function loadFavorites(): Favorite[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FAV_STORAGE_KEY) ?? '[]');
+    if (!Array.isArray(raw)) return [];
+    const out: Favorite[] = [];
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object' || !Array.isArray(entry.bets)) continue;
+      const bets: RBet[] = [];
+      for (const b of entry.bets) {
+        if (!b || typeof b !== 'object') continue;
+        const kind = b.kind;
+        const amount = Math.floor(Number(b.amount));
+        if (
+          (kind !== 'straight' && kind !== 'red' && kind !== 'black' && kind !== 'odd' && kind !== 'even' && kind !== 'dozen' && kind !== 'call') ||
+          !Number.isFinite(amount) ||
+          amount <= 0
+        ) {
+          continue;
+        }
+        const bet: RBet = { kind, amount };
+        if (kind === 'straight' || kind === 'dozen' || (kind === 'call' && b.call === 'neighbors')) {
+          if (!Number.isInteger(b.n)) continue;
+          bet.n = b.n;
+        }
+        if (kind === 'call') {
+          if (!b.call || !(b.call in CALL_UNITS)) continue;
+          bet.call = b.call;
+        }
+        bets.push(bet);
+      }
+      if (bets.length) out.push({ id: String(entry.id ?? `${out.length}`), bets });
+    }
+    return out.slice(0, 8);
+  } catch {
+    return [];
+  }
+}
 
 function polar(angle: number, radius: number): [number, number] {
   const rad = (angle * Math.PI) / 180;
@@ -23,7 +76,12 @@ function Wheel({ result, spinSeq }: { result: number | null; spinSeq: number }) 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const orbitRef = useRef<HTMLDivElement | null>(null);
   const ballRef = useRef<HTMLDivElement | null>(null);
-  const rotation = spinSeq * 1800 - (result !== null ? (result + 0.5) * SEG_ANGLE : 0);
+  // Real European wheel order (same as the classic roulette layout):
+  // 0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5,
+  // 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26 — clockwise from the top.
+  // The ball therefore lands on the true pocket index of the drawn number.
+  const resultIndex = result !== null ? Math.max(0, WHEEL_ORDER.indexOf(result)) : 0;
+  const rotation = spinSeq * 1800 - (result !== null ? (resultIndex + 0.5) * SEG_ANGLE : 0);
 
   // The ball orbits counter-clockwise and drops into the pocket just as the
   // wheel's CSS transition finishes, so both land together under the pointer.
@@ -68,17 +126,17 @@ function Wheel({ result, spinSeq }: { result: number | null; spinSeq: number }) 
   }, [result, spinSeq, prefs]);
 
   const segments = useMemo(() => {
-    return Array.from({ length: SEGMENTS }, (_, n) => {
-      const start = n * SEG_ANGLE;
-      const end = (n + 1) * SEG_ANGLE;
+    return WHEEL_ORDER.map((number, index) => {
+      const start = index * SEG_ANGLE;
+      const end = (index + 1) * SEG_ANGLE;
       const [x1, y1] = polar(start, 150);
       const [x2, y2] = polar(end, 150);
       const mid = start + SEG_ANGLE / 2;
       const [tx, ty] = polar(mid, 116);
-      const color = colorOf(n);
+      const color = colorOf(number);
       const fill = color === 'green' ? '#1f8a52' : color === 'red' ? '#bf2a3e' : '#161e2b';
       return (
-        <g key={n}>
+        <g key={number}>
           <path d={`M160 160 L ${x1} ${y1} A 150 150 0 0 1 ${x2} ${y2} Z`} fill={fill} stroke="#090f16" strokeWidth="0.7" />
           <text
             x={tx}
@@ -90,7 +148,7 @@ function Wheel({ result, spinSeq }: { result: number | null; spinSeq: number }) 
             dominantBaseline="middle"
             transform={`rotate(${mid} ${tx} ${ty})`}
           >
-            {n}
+            {number}
           </text>
         </g>
       );
@@ -118,6 +176,8 @@ function Wheel({ result, spinSeq }: { result: number | null; spinSeq: number }) 
 export function RouletteView({ state, me, act, cashOut, solo }: GameViewProps<RState, RAction>) {
   const { t } = useI18n();
   const [denom, setDenom] = useState(5);
+  const [favorites, setFavorites] = useState<Favorite[]>(loadFavorites);
+  const lastBetsRef = useRef<RBet[]>([]);
 
   const seat = state.seats[me];
   const betting = state.phase === 'betting';
@@ -132,8 +192,26 @@ export function RouletteView({ state, me, act, cashOut, solo }: GameViewProps<RS
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [solo, state.phase, seat?.chips]);
 
-  const myChipsOn = (kind: BetKind, n?: number) => {
-    const key = betKey({ kind, n });
+  // Remember the bets of the last spin for Rebet / Double.
+  const prevSpin = useRef(state.spinSeq);
+  useEffect(() => {
+    if (state.spinSeq !== prevSpin.current) {
+      prevSpin.current = state.spinSeq;
+      const placed = state.seats[me]?.bets ?? [];
+      if (placed.length) lastBetsRef.current = placed.map((bet) => ({ ...bet }));
+    }
+  }, [state.spinSeq, state.seats, me]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(favorites));
+    } catch {
+      /* storage may be unavailable */
+    }
+  }, [favorites]);
+
+  const myChipsOn = (kind: RBet['kind'], n?: number, call?: CallId) => {
+    const key = betKey({ kind, n, call });
     return myBets.find((bet) => betKey(bet) === key)?.amount ?? 0;
   };
 
@@ -157,7 +235,72 @@ export function RouletteView({ state, me, act, cashOut, solo }: GameViewProps<RS
     act({ t: 'bet', bet: { kind, n, amount } });
   };
 
+  const placeCall = (call: CallId, n?: number) => {
+    if (!seat || !betting) return;
+    if (call === 'neighbors' && (n === undefined || n < 0 || n > 36)) return;
+    const key = betKey({ kind: 'call', call, n: call === 'neighbors' ? n : undefined });
+    const onKey = myBets.find((bet) => betKey(bet) === key)?.amount ?? 0;
+    const units = CALL_UNITS[call];
+    const capLeft = state.maxOutside - onKey;
+    // One chip per unit; the chip value must cover the minimum bet.
+    const unitValue = Math.min(
+      Math.max(denom, state.minBet),
+      Math.floor(seat.chips / units),
+      Math.floor(capLeft / units),
+    );
+    if (unitValue < state.minBet) return;
+    const amount = unitValue * units;
+    sfx('chip');
+    act({ t: 'bet', bet: { kind: 'call', call, n: call === 'neighbors' ? n : undefined, amount } });
+  };
+
+  const placeBatch = (bets: RBet[], multiplier = 1) => {
+    if (!seat || !betting) return;
+    for (const bet of bets) {
+      sfx('chip');
+      act({
+        t: 'bet',
+        bet: {
+          kind: bet.kind,
+          n: bet.n,
+          call: bet.call,
+          amount: bet.amount * multiplier,
+        },
+      });
+    }
+  };
+
+  const saveFavorite = () => {
+    if (!myBets.length) return;
+    const bets = myBets.map((bet) => ({ kind: bet.kind, n: bet.n, call: bet.call, amount: bet.amount }));
+    setFavorites((current) => [
+      ...current.slice(-7),
+      { id: `${Date.now()}-${current.length}`, bets },
+    ]);
+    sfx('pop');
+  };
+
+  const removeFavorite = (id: string) => {
+    setFavorites((current) => current.filter((fav) => fav.id !== id));
+  };
+
+  const favSummary = (fav: Favorite): string => {
+    const parts = fav.bets.slice(0, 2).map((bet) => {
+      if (bet.kind === 'call') {
+        if (bet.call === 'neighbors') return `±2 · ${bet.n}`;
+        return t(`rt.${bet.call}`);
+      }
+      if (bet.kind === 'straight') return String(bet.n);
+      if (bet.kind === 'dozen') return t(`rt.dozen${bet.n}`);
+      return t(`rt.${bet.kind}`);
+    });
+    const total = betTotal(fav.bets);
+    const more = fav.bets.length > 2 ? ` +${fav.bets.length - 2}` : '';
+    return `${parts.join(' · ')}${more} — ${formatCoins(total)}`;
+  };
+
   const canSpin = isHostSeat && betting && state.seats.some((s) => !s.gone && betTotal(s.bets) > 0);
+  const canRebet = betting && myBets.length === 0 && lastBetsRef.current.length > 0;
 
   // Bets that paid out in the current result get a glow + chip collection pulse.
   const winKeys = new Set<string>();
@@ -165,10 +308,10 @@ export function RouletteView({ state, me, act, cashOut, solo }: GameViewProps<RS
     for (const bet of myBets) if (payoutOf(bet, state.result) > 0) winKeys.add(betKey(bet));
   }
 
-  const chip = (kind: BetKind, n?: number) => {
-    const amount = myChipsOn(kind, n);
+  const chip = (kind: RBet['kind'], n?: number, call?: CallId) => {
+    const amount = myChipsOn(kind, n, call);
     if (amount <= 0) return null;
-    const won = winKeys.has(betKey({ kind, n }));
+    const won = winKeys.has(betKey({ kind, n, call }));
     return (
       <span key={`${amount}-${state.round}`} className={`rt-bet ${won ? 'win' : ''}`}>
         {amount}
@@ -176,18 +319,47 @@ export function RouletteView({ state, me, act, cashOut, solo }: GameViewProps<RS
     );
   };
 
-  const cellClass = (base: string, kind: BetKind, n?: number) =>
-    `${base} ${winKeys.has(betKey({ kind, n })) ? 'won' : ''}`;
+  const cellClass = (base: string, kind: RBet['kind'], n?: number, call?: CallId) =>
+    `${base} ${winKeys.has(betKey({ kind, n, call })) ? 'won' : ''}`;
 
-  const cells: RBet[] = [];
-  for (let col = 0; col < 12; col++) {
-    for (const row of [3, 2, 1]) {
-      cells.push({ kind: 'straight', n: col * 3 + row, amount: 0 });
-    }
-  }
+  const callUnitCost = (units: number) => Math.max(denom, state.minBet) * units;
+
+  const lastWinCall = (call: CallId, n?: number) => {
+    if (state.phase !== 'result' || state.result === null) return false;
+    return winKeys.has(betKey({ kind: 'call', call, n }));
+  };
+
+  const spinControl = isHostSeat ? (
+    state.phase === 'result' ? (
+      <button
+        className="btn primary lg block rt-spin-btn"
+        onClick={() => {
+          sfx('click');
+          act({ t: 'next' });
+        }}
+      >
+        {t('rt.nextRound')}
+      </button>
+    ) : (
+      <button
+        className="btn primary lg block rt-spin-btn"
+        onClick={() => {
+          sfx('ball');
+          act({ t: 'spin' });
+        }}
+        disabled={!canSpin}
+      >
+        {t('rt.spin')}
+      </button>
+    )
+  ) : (
+    <span className="muted small rt-waiting">
+      {state.phase === 'result' ? t('common.waitingForHost') : t('rt.waitingSpin')}
+    </span>
+  );
 
   return (
-    <div className="game-shell">
+    <div className="game-shell rt-shell">
       <GameBar
         title={t('game.roulette.title')}
         status={t('common.round') + ' ' + state.round}
@@ -200,176 +372,282 @@ export function RouletteView({ state, me, act, cashOut, solo }: GameViewProps<RS
         }
       />
 
-      <div className="rt-top">
-        <Wheel result={state.result} spinSeq={state.spinSeq} />
-        <div className="rt-side">
-          <div className="rt-chips">
-            <span className="muted small">{t('common.balance')}</span>
-            <strong>{formatCoins(seat?.chips ?? 0)}</strong>
+      <div className="rt-layout">
+        <aside className="rt-left">
+          <div className="rt-wheel-card">
+            <Wheel result={state.result} spinSeq={state.spinSeq} />
           </div>
-          <div className="rt-stake">
-            <span className="muted small">{t('rt.stake')}</span>
-            <strong>{formatCoins(myTotal)}</strong>
+
+          <div className="rt-side">
+            <div className="rt-meters">
+              <div className="rt-chips">
+                <span className="muted small">{t('common.balance')}</span>
+                <strong>{formatCoins(seat?.chips ?? 0)}</strong>
+              </div>
+              <div className="rt-stake">
+                <span className="muted small">{t('rt.stake')}</span>
+                <strong>{formatCoins(myTotal)}</strong>
+              </div>
+            </div>
+            <div className="rt-history">
+              {state.history.slice(0, 8).map((n, i) => (
+                <span key={`${n}-${i}`} className={`rt-hist ${colorOf(n)}`}>
+                  {n}
+                </span>
+              ))}
+            </div>
+            {state.history.length > 0 ? (
+              <div className="rt-hot">
+                <span>
+                  {t('rt.hot')}: {hotCold.hot ?? '—'}
+                </span>
+                <span>
+                  {t('rt.cold')}: {hotCold.cold ?? '—'}
+                </span>
+              </div>
+            ) : null}
+            {state.phase === 'result' && state.result !== null ? (
+              <div className="rt-result">
+                <span className={`rt-hist ${colorOf(state.result)}`}>{state.result}</span>
+                {seat && seat.lastWin > 0 ? (
+                  <span className="rt-win">+{formatCoins(seat.lastWin)}</span>
+                ) : (
+                  <span className="muted small">{t('rt.noWin')}</span>
+                )}
+              </div>
+            ) : null}
+            <div className="rt-spin-slot">{spinControl}</div>
           </div>
-          <div className="rt-history">
-            {state.history.slice(0, 8).map((n, i) => (
-              <span key={`${n}-${i}`} className={`rt-hist ${colorOf(n)}`}>
-                {n}
-              </span>
-            ))}
-          </div>
-          {state.history.length > 0 ? (
-            <div className="rt-hot">
-              <span>
-                {t('rt.hot')}: {hotCold.hot ?? '—'}
-              </span>
-              <span>
-                {t('rt.cold')}: {hotCold.cold ?? '—'}
-              </span>
+
+          {state.seats.length > 1 ? (
+            <div className="rt-seats">
+              {state.seats.map((s, i) => (
+                <span key={i} className={`seat-pill ${i === me ? 'active' : ''}`}>
+                  <span className="who">{i === me ? t('common.you') : s.name}</span>
+                  <span className="chips">{formatCoins(s.chips)}</span>
+                  {betTotal(s.bets) > 0 ? <span className="badge">{betTotal(s.bets)}</span> : null}
+                </span>
+              ))}
             </div>
           ) : null}
-          {state.phase === 'result' && state.result !== null ? (
-            <div className="rt-result">
-              <span className={`rt-hist ${colorOf(state.result)}`}>{state.result}</span>
-              {seat && seat.lastWin > 0 ? (
-                <span className="rt-win">+{formatCoins(seat.lastWin)}</span>
+        </aside>
+
+        <section className="rt-right">
+          <div className="rt-felt">
+            <div className="rt-felt-rail">
+              <div className="rt-scroll">
+                <div className="rt-grid">
+                  <button
+                    className={cellClass('rt-cell zero', 'straight', 0)}
+                    onClick={() => place('straight', 0)}
+                    disabled={!betting}
+                    style={{ gridColumn: 1, gridRow: '1 / span 3' }}
+                  >
+                    0
+                    {chip('straight', 0)}
+                  </button>
+                  {Array.from({ length: 12 }, (_, col) =>
+                    [3, 2, 1].map((row) => {
+                      const n = col * 3 + row;
+                      const color = colorOf(n);
+                      return (
+                        <button
+                          key={n}
+                          className={cellClass(`rt-cell ${color}`, 'straight', n)}
+                          style={{ gridColumn: col + 2, gridRow: 4 - row }}
+                          onClick={() => place('straight', n)}
+                          disabled={!betting}
+                        >
+                          {n}
+                          {chip('straight', n)}
+                        </button>
+                      );
+                    }),
+                  )}
+                </div>
+              </div>
+
+              <div className="rt-outside">
+                {(
+                  [
+                    ['red', t('rt.red'), 'red'],
+                    ['black', t('rt.black'), 'black'],
+                    ['odd', t('rt.odd'), ''],
+                    ['even', t('rt.even'), ''],
+                    ['dozen', t('rt.dozen1'), '', 1],
+                    ['dozen', t('rt.dozen2'), '', 2],
+                    ['dozen', t('rt.dozen3'), '', 3],
+                  ] as const
+                ).map(([kind, label, color, n]) => (
+                  <button
+                    key={`${kind}-${n ?? label}`}
+                    className={`${cellClass(`rt-out ${color}`, kind as BetKind, n)} ${
+                      kind === 'dozen' ? 'rt-out-dozen' : ''
+                    }`}
+                    onClick={() => place(kind as BetKind, n)}
+                    disabled={!betting}
+                  >
+                    {label}
+                    {chip(kind as BetKind, n)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <section className="rt-rack">
+            <div className="rt-rack-panel rt-rack-track">
+              <div className="rt-rack-title">
+                <span>{t('rt.racetrack')}</span>
+                <span className="rt-rack-hint">{t('rt.neighborsHint')}</span>
+              </div>
+              <div className="rt-track" role="group" aria-label={t('rt.neighbors')}>
+                {WHEEL_ORDER.map((n) => {
+                  const has = myChipsOn('call', n, 'neighbors') > 0;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      className={[
+                        'rt-track-num',
+                        colorOf(n),
+                        has ? 'has-bet' : '',
+                        lastWinCall('neighbors', n) ? 'won' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                      disabled={!betting}
+                      onClick={() => placeCall('neighbors', n)}
+                      title={t('rt.neighborsOf', { n })}
+                      aria-label={t('rt.neighborsOf', { n })}
+                    >
+                      {n}
+                      {has ? (
+                        <span className="rt-track-chip">
+                          {myChipsOn('call', n, 'neighbors') / CALL_UNITS.neighbors}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rt-rack-panel rt-rack-calls">
+              <div className="rt-rack-title">
+                <span>{t('rt.callBets')}</span>
+                <span className="rt-rack-hint">{t('rt.callHint')}</span>
+              </div>
+              <div className="rt-calls">
+                {CALL_IDS.map((call) => {
+                  const bet = myBets.find((b) => b.kind === 'call' && b.call === call);
+                  return (
+                    <button
+                      key={call}
+                      type="button"
+                      className={['rt-call', bet ? 'has-bet' : '', lastWinCall(call) ? 'won' : '']
+                        .filter(Boolean)
+                        .join(' ')}
+                      disabled={!betting || !seat}
+                      onClick={() => placeCall(call)}
+                    >
+                      <span className="rt-call-head">
+                        <strong>{t(`rt.${call}`)}</strong>
+                        {bet ? <span className="rt-bet win-fade">{formatCoins(bet.amount)}</span> : null}
+                      </span>
+                      <span className="rt-call-meta">
+                        {callNumbers({ call }).length} № · {t('rt.chipsN', { n: CALL_UNITS[call] })} ·{' '}
+                        {formatCoins(callUnitCost(CALL_UNITS[call]))}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rt-rack-panel rt-rack-favs">
+              <div className="rt-rack-title">
+                <span>{t('rt.favorites')}</span>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={!betting || myBets.length === 0}
+                  onClick={saveFavorite}
+                >
+                  {t('rt.saveFav')}
+                </button>
+              </div>
+              {favorites.length === 0 ? (
+                <p className="hint tiny">{t('rt.noFavs')}</p>
               ) : (
-                <span className="muted small">{t('rt.noWin')}</span>
+                <div className="rt-fav-list">
+                  {favorites.map((fav) => (
+                    <span key={fav.id} className="rt-fav">
+                      <button
+                        type="button"
+                        className="rt-fav-play"
+                        disabled={!betting}
+                        onClick={() => placeBatch(fav.bets)}
+                        title={favSummary(fav)}
+                      >
+                        {favSummary(fav)}
+                      </button>
+                      <button
+                        type="button"
+                        className="rt-fav-x"
+                        aria-label={t('rt.favRemove')}
+                        onClick={() => removeFavorite(fav.id)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
-          ) : null}
-        </div>
-      </div>
+          </section>
 
-      <div className="rt-scroll">
-        <div className="rt-grid">
-          <button
-            className={cellClass('rt-cell zero', 'straight', 0)}
-            onClick={() => place('straight', 0)}
-            disabled={!betting}
-            style={{ gridColumn: 1, gridRow: '1 / span 3' }}
-          >
-            0
-            {chip('straight', 0)}
-          </button>
-          {Array.from({ length: 12 }, (_, col) =>
-            [3, 2, 1].map((row) => {
-              const n = col * 3 + row;
-              const color = colorOf(n);
-              return (
-                <button
-                  key={n}
-                  className={cellClass(`rt-cell ${color}`, 'straight', n)}
-                  style={{ gridColumn: col + 2, gridRow: 4 - row }}
-                  onClick={() => place('straight', n)}
-                  disabled={!betting}
-                >
-                  {n}
-                  {chip('straight', n)}
+          <div className="panel controls rt-controls">
+            <div className="rt-ctl-row">
+              <div className="pills rt-denoms" role="group" aria-label={t('rt.denoms')}>
+                {DENOMS.map((value) => (
+                  <button
+                    key={value}
+                    className={`pill ${denom === value ? 'active' : ''}`}
+                    onClick={() => setDenom(value)}
+                    disabled={!!seat && value > seat.chips}
+                  >
+                    {value}
+                  </button>
+                ))}
+              </div>
+              <div className="btn-row rt-btns">
+                <button className="btn" onClick={() => act({ t: 'undo' })} disabled={!betting || myBets.length === 0}>
+                  {t('rt.undo')}
                 </button>
-              );
-            }),
-          )}
-        </div>
+                <button className="btn" onClick={() => act({ t: 'clear' })} disabled={!betting || myBets.length === 0}>
+                  {t('rt.clear')}
+                </button>
+                <button className="btn" disabled={!canRebet} onClick={() => placeBatch(lastBetsRef.current, 1)}>
+                  {t('rt.rebet')}
+                </button>
+                <button className="btn" disabled={!canRebet} onClick={() => placeBatch(lastBetsRef.current, 2)}>
+                  {t('rt.double')}
+                </button>
+              </div>
+            </div>
+            {betting && myTotal === 0 ? <p className="hint">{t('rt.placeBet')}</p> : null}
+            {betting && seat && seat.chips === 0 ? <p className="hint">{t('rt.spectator')}</p> : null}
+            <p className="hint">
+              {t('rt.limits', {
+                min: state.minBet,
+                straight: formatCoins(state.maxStraight),
+                outside: formatCoins(state.maxOutside),
+              })}
+            </p>
+          </div>
+        </section>
       </div>
-
-      <div className="rt-outside">
-        {(
-          [
-            ['red', t('rt.red'), 'red'],
-            ['black', t('rt.black'), 'black'],
-            ['odd', t('rt.odd'), ''],
-            ['even', t('rt.even'), ''],
-            ['dozen', t('rt.dozen1'), '', 1],
-            ['dozen', t('rt.dozen2'), '', 2],
-            ['dozen', t('rt.dozen3'), '', 3],
-          ] as const
-        ).map(([kind, label, color, n]) => (
-          <button
-            key={`${kind}-${n ?? label}`}
-            className={cellClass(`rt-out ${color}`, kind as BetKind, n)}
-            onClick={() => place(kind as BetKind, n)}
-            disabled={!betting}
-          >
-            {label}
-            {chip(kind as BetKind, n)}
-          </button>
-        ))}
-      </div>
-
-      <div className="panel controls">
-        <div className="pills">
-          {DENOMS.map((value) => (
-            <button
-              key={value}
-              className={`pill ${denom === value ? 'active' : ''}`}
-              onClick={() => setDenom(value)}
-              disabled={!!seat && value > seat.chips}
-            >
-              {value}
-            </button>
-          ))}
-        </div>
-
-        <div className="btn-row">
-          <button className="btn" onClick={() => act({ t: 'undo' })} disabled={!betting || myBets.length === 0}>
-            {t('rt.undo')}
-          </button>
-          <button className="btn" onClick={() => act({ t: 'clear' })} disabled={!betting || myBets.length === 0}>
-            {t('rt.clear')}
-          </button>
-          {isHostSeat ? (
-            state.phase === 'result' ? (
-              <button
-                className="btn primary"
-                onClick={() => {
-                  sfx('click');
-                  act({ t: 'next' });
-                }}
-              >
-                {t('rt.nextRound')}
-              </button>
-            ) : (
-              <button
-                className="btn primary"
-                onClick={() => {
-                  sfx('ball');
-                  act({ t: 'spin' });
-                }}
-                disabled={!canSpin}
-              >
-                {t('rt.spin')}
-              </button>
-            )
-          ) : (
-            <span className="muted small" style={{ alignSelf: 'center' }}>
-              {state.phase === 'result' ? t('common.waitingForHost') : t('rt.waitingSpin')}
-            </span>
-          )}
-        </div>
-
-        {betting && myTotal === 0 ? <p className="hint">{t('rt.placeBet')}</p> : null}
-        {betting && seat && seat.chips === 0 ? <p className="hint">{t('rt.spectator')}</p> : null}
-        <p className="hint">
-          {t('rt.limits', {
-            min: state.minBet,
-            straight: formatCoins(state.maxStraight),
-            outside: formatCoins(state.maxOutside),
-          })}
-        </p>
-      </div>
-
-      {state.seats.length > 1 ? (
-        <div className="rt-seats">
-          {state.seats.map((s, i) => (
-            <span key={i} className={`seat-pill ${i === me ? 'active' : ''}`}>
-              <span className="who">{i === me ? t('common.you') : s.name}</span>
-              <span className="chips">{formatCoins(s.chips)}</span>
-              {betTotal(s.bets) > 0 ? <span className="badge">{betTotal(s.bets)}</span> : null}
-            </span>
-          ))}
-        </div>
-      ) : null}
     </div>
   );
 }

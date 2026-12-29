@@ -26,6 +26,8 @@ export interface GameModule<S, A> {
   apply(state: S, seat: number, action: A): S;
   /** Automated action (bot move, forced action) or null when a human must act. */
   next?(state: S): { seat: number; action: A } | null;
+  /** Optional per-action delay override (ms) for a bot move returned by `next()`. */
+  nextDelay?(state: S, pending: { seat: number; action: A }): number | undefined;
   /** Seat that is expected to act, used to drive the UI. */
   actor?(state: S): number | null;
   isOver(state: S): boolean;

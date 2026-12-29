@@ -405,6 +405,101 @@ describe('sixty-six legal moves (closed vs open stock)', () => {
     expect(after).not.toBe(s); // accepted: state advanced, not rejected as illegal
   });
 
+  it('match play: a finished hand becomes handOver, keeps the pot, and redeals with points kept', () => {
+    // Seat 0 wins the last trick: 40 + 21 + 10 = 71 vs 30 -> loser has 30 (<33) with tricks -> 2 game points.
+    let s = scene({
+      hands: [[card(14, 's')], []],
+      points: [40, 30],
+      trick: [{ seat: 1, card: card(10, 's') }],
+      turn: 0,
+      trump: 'h',
+    });
+    s.matchTo11 = true;
+    s.seats[1].tricks = 1;
+    s = apply(s, 0, { t: 'play', cardId: '14s' });
+    expect(s.phase).toBe('handOver');
+    expect(s.winner).toBeNull(); // nobody has won the match yet
+    expect(s.handWinner).toBe(0);
+    expect(s.lastGamePoints).toBe(2);
+    expect(s.matchScore).toEqual([2, 0]);
+    // Pot is not paid per hand; stacks are untouched while the match runs.
+    expect(s.seats[0].chips).toBe(100);
+    expect(s.seats[1].chips).toBe(100);
+    expect(module.actor!(s)).toBe(0);
+
+    // Only the host (seat 0) may deal the next hand.
+    expect(apply(s, 1, { t: 'nextHand' })).toBe(s);
+    const next = apply(s, 0, { t: 'nextHand' });
+    expect(next.phase).toBe('playing');
+    expect(next.handNo).toBe(2);
+    expect(next.matchScore).toEqual([2, 0]);
+    expect(next.seats[0].hand).toHaveLength(6);
+    expect(next.seats[1].hand).toHaveLength(6);
+    expect(next.seats[0].points).toBe(0);
+    expect(next.seats[1].points).toBe(0);
+    expect(next.turn).toBe(1); // the lead alternates
+    const all = [...next.seats[0].hand, ...next.seats[1].hand, ...next.stock, next.trumpCard!];
+    expect(new Set(all.map(cardId)).size).toBe(24);
+    expect(next.seats[0].chips).toBe(100);
+  });
+
+  it('match play: reaching 11 game points ends the match and awards the pot once', () => {
+    let s = scene({
+      hands: [[card(14, 's')], []],
+      points: [40, 30],
+      trick: [{ seat: 1, card: card(10, 's') }],
+      turn: 0,
+      trump: 'h',
+    });
+    s.matchTo11 = true;
+    s.matchScore = [10, 7];
+    s = apply(s, 0, { t: 'play', cardId: '14s' });
+    expect(s.phase).toBe('over');
+    expect(s.winner).toBe(0);
+    expect(s.matchScore[0]).toBeGreaterThanOrEqual(11);
+    expect(s.seats[0].chips).toBe(100 + 200); // stack + pot, paid once
+    expect(s.seats[1].chips).toBe(100);
+    expect(s.log?.key).toBe('s66.log.match');
+  });
+
+  it('match play: bots play a whole match to 11 and the pot is paid exactly once', () => {
+    for (let run = 0; run < 4; run++) {
+      const pot = 300;
+      let s = create(
+        [
+          { name: 'A', chips: 150, bot: true },
+          { name: 'B', chips: 150, bot: true },
+        ],
+        pot,
+        { matchTo11: true },
+      );
+      expect(s.matchTo11).toBe(true);
+      let guard = 0;
+      let hands = 0;
+      while (s.phase !== 'over' && guard++ < 20000) {
+        if (s.phase !== 'playing') break;
+        const next = module.next!(s);
+        if (!next) break;
+        const beforeHand = s.handNo;
+        s = apply(s, next.seat, next.action as S66Action);
+        if (s.handNo !== beforeHand) hands += 1;
+      }
+      // The loop above stops at handOver because seat 0 is a bot and next() returns nextHand.
+      while (s.phase !== 'over' && guard++ < 20000) {
+        const next = module.next!(s);
+        if (!next) break;
+        if (next.action.t === 'nextHand') hands += 1;
+        s = apply(s, next.seat, next.action as S66Action);
+      }
+      expect(s.phase).toBe('over');
+      expect(s.winner).not.toBeNull();
+      expect(Math.max(s.matchScore[0], s.matchScore[1])).toBeGreaterThanOrEqual(11);
+      expect(s.seats[s.winner!].chips).toBe(150 + pot);
+      expect(s.seats.reduce((sum, seat) => sum + seat.chips, 0)).toBe(300 + pot);
+      expect(hands).toBeGreaterThanOrEqual(4); // 11 points needs several hands
+    }
+  });
+
   it('regression: auto-declare via marriage returns a defined finished state (not undefined)', () => {
     // K♦+Q♦ trump marriage = 40; seat starts at 40 points, so it crosses 66 and
     // the play reducer must finish and RETURN the state (it previously returned

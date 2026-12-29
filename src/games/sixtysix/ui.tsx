@@ -47,10 +47,16 @@ export function SixtySixView({ state, me, act }: GameViewProps<S66State, S66Acti
   if (!mine || !otherSeat) return null;
 
   return (
-    <div className="game-shell">
+    <div className="game-shell s66-shell">
       <GameBar
         title={t('game.sixtysix.title')}
-        status={myTurn ? t('common.yourTurn') : t('one.turnOf', { name: otherSeat.name })}
+        status={
+          state.phase === 'handOver'
+            ? t('s66.handNo', { n: state.handNo })
+            : myTurn
+              ? t('common.yourTurn')
+              : t('one.turnOf', { name: otherSeat.name })
+        }
         right={
           <span className="badge">
             {t('common.pot')}: {state.pot}
@@ -58,27 +64,47 @@ export function SixtySixView({ state, me, act }: GameViewProps<S66State, S66Acti
         }
       />
 
+      <div className={`s66-match ${state.matchTo11 ? 'match' : ''}`} aria-live="polite">
+        <span className="s66-match-title">{state.matchTo11 ? t('s66.matchScore') : t('s66.handNo', { n: state.handNo })}</span>
+        <span className={`s66-match-side ${me === 0 ? '' : 'other'}`}>
+          <span className="s66-match-name">{t('common.you')}</span>
+          <strong className="s66-match-score">{state.matchScore[me]}</strong>
+        </span>
+        <span className="s66-match-sep">–</span>
+        <span className={`s66-match-side ${me === 0 ? 'other' : ''}`}>
+          <strong className="s66-match-score">{state.matchScore[me === 0 ? 1 : 0]}</strong>
+          <span className="s66-match-name">{otherSeat.name}</span>
+        </span>
+        {state.matchTo11 ? (
+          <span className="s66-match-goal">{t('s66.firstToEleven')}</span>
+        ) : null}
+      </div>
+
+      {/* Real-table layout: opponent + their hand at the top, stock/trick in the
+          centre, and your hand big at the bottom-centre of the table. */}
       <div className="table s66">
         <div className="s66-opp">
-          <span className="row" style={{ gap: 8 }}>
-            <span className="avatar">{otherSeat.name.slice(0, 1).toUpperCase()}</span>
-            <span className="who">{otherSeat.name}</span>
-            {otherSeat.gone ? <span className="badge">{t('common.gone')}</span> : null}
-          </span>
-          <span className="row" style={{ gap: 10 }}>
-            <span className="s66-stat">
-              {t('s66.tricks')}: <strong>{otherSeat.tricks}</strong>
+          <div className="s66-opp-head">
+            <span className="row" style={{ gap: 8 }}>
+              <span className="avatar">{otherSeat.name.slice(0, 1).toUpperCase()}</span>
+              <span className="who">{otherSeat.name}</span>
+              {otherSeat.gone ? <span className="badge">{t('common.gone')}</span> : null}
             </span>
-            <span className="s66-stat">
-              {t('s66.points')}: <strong>{showOppPoints ? otherSeat.points : '—'}</strong>
+            <span className="row" style={{ gap: 10 }}>
+              <span className="s66-stat">
+                {t('s66.tricks')}: <strong>{otherSeat.tricks}</strong>
+              </span>
+              <span className="s66-stat">
+                {t('s66.points')}: <strong>{showOppPoints ? otherSeat.points : '—'}</strong>
+              </span>
             </span>
-          </span>
-        </div>
-
-        <div className="row" style={{ justifyContent: 'flex-end' }}>
-          <button className="btn sm" onClick={() => setShowOppPoints((v) => !v)}>
-            {showOppPoints ? t('s66.hideOppPoints') : t('s66.showOppPoints')}
-          </button>
+          </div>
+          <div className="s66-bottom">
+            {Array.from({ length: otherSeat.hand.length }, (_, index) => (
+              <PlayingCard key={index} back size="sm" />
+            ))}
+            {otherSeat.hand.length === 0 ? <span className="muted tiny">—</span> : null}
+          </div>
         </div>
 
         <div className="s66-center">
@@ -122,31 +148,92 @@ export function SixtySixView({ state, me, act }: GameViewProps<S66State, S66Acti
           </div>
         </div>
 
-        <div className="s66-bottom">
-          {Array.from({ length: otherSeat.hand.length }, (_, index) => (
-            <PlayingCard key={index} back size="sm" />
-          ))}
-          {otherSeat.hand.length === 0 ? <span className="muted tiny">—</span> : null}
-        </div>
-
         <div className="s66-log">
           {state.log ? t(state.log.key, state.log.vars) : t('s66.hint')}
         </div>
+
+        <div className="s66-me">
+          <div className="hand s66-hand">
+            {sortHand(mine.hand).map((card, index) => {
+              const id = cardId(card);
+              const playable = myTurn && legal.has(id);
+              return (
+                <span
+                  key={id}
+                  className="card-deal"
+                  style={{ '--i': index, '--deal-y': '-26px', '--deal-r': '0deg', '--deal-dur': '280ms' } as CSSProperties}
+                >
+                  <button
+                    className={`s66-card-btn ${playable ? 'playable' : ''}`}
+                    disabled={!playable}
+                    onClick={() => {
+                      sfx('flip');
+                      act({ t: 'play', cardId: id });
+                    }}
+                    aria-label={`${RANK_LABEL[card.r]}${SUIT_CHAR[card.s]} (${cardPoints(card)})`}
+                  >
+                    <PlayingCard card={card} size="xl" dim={!playable} />
+                    <span className="s66-card-points">{cardPoints(card)}</span>
+                  </button>
+                </span>
+              );
+            })}
+            {mine.hand.length === 0 ? <span className="muted">{t('s66.noCards')}</span> : null}
+          </div>
+          <div className="s66-me-stats">
+            <span className="s66-stat">
+              {t('s66.points')}: <strong>{mine.points}</strong>
+            </span>
+            <span className="s66-stat">
+              {t('s66.tricks')}: <strong>{mine.tricks}</strong>
+            </span>
+            {state.closed ? <span className="badge">{t('s66.closed')}</span> : null}
+          </div>
+        </div>
       </div>
 
-      <div className="panel">
-        <div className="row" style={{ marginBottom: 10 }}>
-          <span className="s66-stat">
-            {t('s66.points')}: <strong>{mine.points}</strong>
-          </span>
-          <span className="s66-stat">
-            {t('s66.tricks')}: <strong>{mine.tricks}</strong>
-          </span>
-          <span className="spacer" />
-          {state.closed ? <span className="badge">{t('s66.closed')}</span> : null}
+      {state.phase === 'handOver' ? (
+        <div className="panel s66-handover" role="status">
+          <div className="s66-handover-text">
+            <strong>
+              {t('s66.handOver', {
+                name: state.handWinner === me ? t('common.you') : state.seats[state.handWinner ?? 1]?.name ?? '',
+                a: state.matchScore[0],
+                b: state.matchScore[1],
+              })}
+            </strong>
+            {state.lastGamePoints ? (
+              <span className="s66-handover-gp">
+                {t('s66.gamePointsEarned', { n: state.lastGamePoints })}
+              </span>
+            ) : null}
+          </div>
+          {me === 0 ? (
+            <button
+              className="btn primary"
+              onClick={() => {
+                sfx('deal');
+                act({ t: 'nextHand' });
+              }}
+            >
+              {t('s66.nextHand')}
+            </button>
+          ) : (
+            <span className="muted small">{t('s66.waitingNextHand')}</span>
+          )}
+        </div>
+      ) : null}
+
+      <div className="panel s66-controls">
+        <div className="row s66-toolbar" style={{ flexWrap: 'wrap', gap: 8 }}>
+          {canDeclare ? (
+            <button className="btn gold" onClick={() => act({ t: 'declare' })}>
+              {t('s66.declare')}
+            </button>
+          ) : null}
           {canSwap9 ? (
             <button
-              className="btn sm"
+              className="btn"
               onClick={() => {
                 sfx('chip');
                 act({ t: 'swap9' });
@@ -156,10 +243,14 @@ export function SixtySixView({ state, me, act }: GameViewProps<S66State, S66Acti
             </button>
           ) : null}
           {canClose ? (
-            <button className="btn sm" onClick={() => act({ t: 'close' })}>
+            <button className="btn" onClick={() => act({ t: 'close' })}>
               {t('s66.close')}
             </button>
           ) : null}
+          <span className="spacer" />
+          <button className="btn sm" onClick={() => setShowOppPoints((v) => !v)} aria-pressed={showOppPoints}>
+            {showOppPoints ? t('s66.hideOppPoints') : t('s66.showOppPoints')}
+          </button>
           {me === 0 ? (
             <button
               className="btn ghost sm"
@@ -169,42 +260,8 @@ export function SixtySixView({ state, me, act }: GameViewProps<S66State, S66Acti
               {state.declareQueenOnly ? t('s66.allowKing') : t('s66.queenOnly')}
             </button>
           ) : null}
-          {canDeclare ? (
-            <button className="btn gold sm" onClick={() => act({ t: 'declare' })}>
-              {t('s66.declare')}
-            </button>
-          ) : null}
         </div>
-
-        <div className="hand">
-          {sortHand(mine.hand).map((card, index) => {
-            const id = cardId(card);
-            const playable = myTurn && legal.has(id);
-            return (
-              <span
-                key={id}
-                className="card-deal"
-                style={{ '--i': index, '--deal-y': '-26px', '--deal-r': '0deg', '--deal-dur': '280ms' } as CSSProperties}
-              >
-                <button
-                  className={`s66-card-btn ${playable ? 'playable' : ''}`}
-                  disabled={!playable}
-                  onClick={() => {
-                    sfx('flip');
-                    act({ t: 'play', cardId: id });
-                  }}
-                  aria-label={`${RANK_LABEL[card.r]}${SUIT_CHAR[card.s]} (${cardPoints(card)})`}
-                >
-                  <PlayingCard card={card} size="lg" dim={!playable} />
-                  <span className="s66-card-points">{cardPoints(card)}</span>
-                </button>
-              </span>
-            );
-          })}
-          {mine.hand.length === 0 ? <span className="muted">{t('s66.noCards')}</span> : null}
-        </div>
-
-        <p className="hint" style={{ marginTop: 10 }}>
+        <p className="hint" style={{ marginTop: 8 }}>
           {t('s66.hint')}
         </p>
       </div>

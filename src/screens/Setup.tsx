@@ -4,9 +4,11 @@ import type {
   BlackjackSettings,
   GameSettings,
   Mode,
+  OneSettings,
   PokerSettings,
   RouletteSettings,
   SessionConfig,
+  SixtysixSettings,
 } from '../types';
 import type { GameEntry } from '../games/registry';
 import { readName, saveName } from '../identity';
@@ -105,6 +107,8 @@ export function Setup({ entry, onStart, onBack }: Props) {
   const hostConfig = mode !== 'join';
   const effectiveStake = Math.max(1, Math.min(startingChips, Math.floor(stake)));
   const showSettings = hostConfig && (meta.id === 'blackjack' || meta.id === 'poker' || meta.id === 'roulette');
+  const showOneSettings = hostConfig && meta.id === 'one';
+  const show66Settings = hostConfig && meta.id === 'sixtysix';
 
   const chooseMode = (next: Mode) => {
     setMode(next);
@@ -114,7 +118,9 @@ export function Setup({ entry, onStart, onBack }: Props) {
     else if (next === 'solo') setSeats((current) => (meta.bots ? Math.min(meta.maxPlayers, Math.max(1, current)) : 1));
   };
 
-  const patch = (partial: Partial<BlackjackSettings & PokerSettings & RouletteSettings>) => {
+  const patch = (
+    partial: Partial<BlackjackSettings & PokerSettings & RouletteSettings & OneSettings & SixtysixSettings>,
+  ) => {
     setSettings((current) => sanitizeSettings(meta.id, { ...current, ...partial }));
   };
 
@@ -151,6 +157,8 @@ export function Setup({ entry, onStart, onBack }: Props) {
   const bj = settings as BlackjackSettings;
   const pk = settings as PokerSettings;
   const rt = settings as RouletteSettings;
+  const one = settings as OneSettings;
+  const s66 = settings as SixtysixSettings;
 
   return (
     <main className="main narrow">
@@ -447,6 +455,95 @@ export function Setup({ entry, onStart, onBack }: Props) {
               </button>
             </div>
             <p className="hint">{t('setup.pkRebuyHint')}</p>
+
+            <span className="field-sub">{t('setup.pkDeck')}</span>
+            <div className="seg" role="group" aria-label={t('setup.pkDeck')}>
+              <button
+                className={`seg-btn ${pk.deckStyle === 'standard' ? 'active' : ''}`}
+                aria-pressed={pk.deckStyle === 'standard'}
+                onClick={() => patch({ deckStyle: 'standard' })}
+              >
+                {t('setup.pkDeckStandard')}
+              </button>
+              <button
+                className={`seg-btn ${pk.deckStyle === 'four' ? 'active' : ''}`}
+                aria-pressed={pk.deckStyle === 'four'}
+                onClick={() => patch({ deckStyle: 'four' })}
+              >
+                {t('setup.pkDeckFour')}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {showOneSettings ? (
+          <div className="field setup-group">
+            <span className="field-label">{t('setup.oneRules')}</span>
+            <p className="hint" style={{ marginTop: 0 }}>{t('setup.oneRulesHint')}</p>
+            {(
+              [
+                ['stacking', 'setup.oneStacking', 'setup.oneStackingDesc'],
+                ['jumpIn', 'setup.oneJumpIn', 'setup.oneJumpInDesc'],
+                ['sevenZero', 'setup.oneSevenZero', 'setup.oneSevenZeroDesc'],
+                ['wildChallenge', 'setup.oneWildChallenge', 'setup.oneWildChallengeDesc'],
+              ] as const
+            ).map(([key, label, desc]) => (
+              <button
+                key={key}
+                type="button"
+                className={`rule-toggle ${one[key] ? 'active' : ''}`}
+                aria-pressed={one[key]}
+                onClick={() => patch({ [key]: !one[key] } as Partial<OneSettings>)}
+              >
+                <span className="rule-toggle-switch" aria-hidden />
+                <span className="rule-toggle-text">
+                  <strong>{t(label)}</strong>
+                  <span>{t(desc)}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {show66Settings ? (
+          <div className="field setup-group">
+            <span className="field-label">{t('setup.tableRules')}</span>
+            <span className="field-sub">{t('setup.s66Match')}</span>
+            <div className="seg" role="group" aria-label={t('setup.s66Match')}>
+              <button
+                className={`seg-btn ${s66.matchTo11 ? 'active' : ''}`}
+                aria-pressed={s66.matchTo11}
+                onClick={() => patch({ matchTo11: true })}
+              >
+                {t('s66.match11')}
+              </button>
+              <button
+                className={`seg-btn ${!s66.matchTo11 ? 'active' : ''}`}
+                aria-pressed={!s66.matchTo11}
+                onClick={() => patch({ matchTo11: false })}
+              >
+                {t('s66.singleHand')}
+              </button>
+            </div>
+            <p className="hint">{s66.matchTo11 ? t('s66.firstToEleven') : t('s66.hint')}</p>
+
+            <span className="field-sub">{t('setup.s66QueenOnly')}</span>
+            <div className="pills">
+              <button
+                className={`pill ${!s66.declareQueenOnly ? 'active' : ''}`}
+                aria-pressed={!s66.declareQueenOnly}
+                onClick={() => patch({ declareQueenOnly: false })}
+              >
+                {t('s66.allowKing')}
+              </button>
+              <button
+                className={`pill ${s66.declareQueenOnly ? 'active' : ''}`}
+                aria-pressed={s66.declareQueenOnly}
+                onClick={() => patch({ declareQueenOnly: true })}
+              >
+                {t('s66.queenOnly')}
+              </button>
+            </div>
           </div>
         ) : null}
 

@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { Card, Suit } from '../../src/games/core/cards';
 import {
   apply,
+  canSplit,
   create,
   handValue,
   isBlackjack,
   MIN_BET,
   module,
+  seatHands,
   type BjAction,
   type BjState,
 } from '../../src/games/blackjack/logic';
@@ -93,8 +95,9 @@ describe('blackjack rules', () => {
     expect(state.seats[0].chips).toBe(90);
 
     state = apply(state, 1, { t: 'bet', amount: 10 });
-    // The deal happens; a natural blackjack can settle the round immediately.
-    expect(['playing', 'roundEnd']).toContain(state.phase);
+    // The deal happens; a natural blackjack settles immediately and an ace up-card
+    // opens the insurance offer first (default rules have insurance on).
+    expect(['playing', 'roundEnd', 'insurance']).toContain(state.phase);
     expect(state.seats.every((seat) => seat.cards.length === 2)).toBe(true);
     expect(state.dealer.length).toBe(2);
   });
@@ -262,5 +265,122 @@ describe('blackjack rules', () => {
         }
       }
     }
+  });
+});
+
+describe('blackjack split', () => {
+  it('splits a pair into two hands, deals one card each and charges a second bet', () => {
+    const s = startWithDeck([card(8, 'h'), card(10, 'c'), card(8, 's'), card(7, 'd')], [card(10, 's'), card(9, 'h')]);
+    expect(canSplit(s, 0)).toBe(true);
+    const out = apply(s, 0, { t: 'split' });
+    expect(out).not.toBe(s);
+    const hands = seatHands(out.seats[0]);
+    expect(hands).toHaveLength(2);
+    expect(hands[0].cards.map((c) => c.r)).toEqual([8, 10]);
+    expect(hands[1].cards.map((c) => c.r)).toEqual([8, 9]);
+    expect(hands[0].bet).toBe(10);
+    expect(hands[1].bet).toBe(10);
+    expect(out.seats[0].chips).toBe(80); // 90 − second stake
+    expect(out.turn).toBe(0); // the same player continues with hand 1
+    expect(out.seats[0].handIndex).toBe(0);
+  });
+
+  it('rejects splitting non-pairs and values (10/J/Q/K all count as ten)', () => {
+    const noPair = startWithDeck([card(8, 'h'), card(10, 'c'), card(9, 's'), card(7, 'd')]);
+    expect(canSplit(noPair, 0)).toBe(false);
+    expect(apply(noPair, 0, { t: 'split' })).toBe(noPair);
+
+    const faces = startWithDeck([card(13, 'h'), card(10, 'c'), card(10, 's'), card(7, 'd')], [card(2, 's'), card(3, 'h')]);
+    expect(canSplit(faces, 0)).toBe(true);
+    expect(seatHands(apply(faces, 0, { t: 'split' }).seats[0])).toHaveLength(2);
+  });
+
+  it('plays both hands one after the other and settles each against the dealer', () => {
+    let s = startWithDeck([card(8, 'h'), card(10, 'c'), card(8, 's'), card(7, 'd')], [card(10, 's'), card(9, 'h')]);
+    s = apply(s, 0, { t: 'split' }); // hand 0 = 18, hand 1 = 17
+    s = apply(s, 0, { t: 'stand' });
+    expect(s.phase).toBe('playing');
+    expect(s.turn).toBe(0);
+    expect(s.seats[0].handIndex).toBe(1);
+    s = apply(s, 0, { t: 'stand' });
+    expect(s.phase).toBe('roundEnd');
+    const hands = seatHands(s.seats[0]);
+    expect(hands[0].result).toBe('win'); // 18 vs dealer 17
+    expect(hands[1].result).toBe('push'); // 17 vs 17
+    // Started at 90 after the first stake; split takes another 10 (80);
+    // hand 0 wins 20 back, hand 1 pushes and returns 10 -> 110.
+    expect(s.seats[0].chips).toBe(110);
+  });
+
+  it('split aces get exactly one card each and stand automatically', () => {
+    let s = startWithDeck([card(14, 'h'), card(10, 'c'), card(14, 's'), card(7, 'd')], [card(5, 's'), card(9, 'h')]);
+    s = apply(s, 0, { t: 'split' });
+    expect(s.phase).toBe('roundEnd'); // both hands stood -> dealer thirds -> settled
+    const hands = seatHands(s.seats[0]);
+    expect(hands[0].cards).toHaveLength(2);
+    expect(hands[1].cards).toHaveLength(2);
+    expect(hands[0].status).toBe('stood');
+    expect(hands[1].status).toBe('stood');
+    expect(hands[0].result).toBe('lose'); // 16 vs 17
+    expect(hands[1].result).toBe('win'); // 20 vs 17
+    expect(s.seats[0].chips).toBe(100); // 90 − 10 + 20
+  });
+
+  it('allows doubling one split hand without touching the other', () => {
+    let s = startWithDeck([card(5, 'h'), card(10, 'c'), card(5, 's'), card(7, 'd')], [card(6, 's'), card(2, 'h'), card(10, 'c')]);
+    s = apply(s, 0, { t: 'split' }); // hand 0 = 11, hand 1 = 7
+    s = apply(s, 0, { t: 'double' }); // hand 0 draws 10 -> 21, bet 20
+    expect(s.phase).toBe('playing');
+    expect(s.seats[0].handIndex).toBe(1);
+    expect(seatHands(s.seats[0])[0].bet).toBe(20);
+    expect(seatHands(s.seats[0])[0].doubled).toBe(true);
+    expect(seatHands(s.seats[0])[1].bet).toBe(10);
+    expect(s.seats[0].chips).toBe(70); // 90 − 10 split − 10 double
+    s = apply(s, 0, { t: 'stand' });
+    expect(s.phase).toBe('roundEnd');
+    expect(seatHands(s.seats[0])[0].result).toBe('win'); // 21 vs 17 pays 40
+    expect(seatHands(s.seats[0])[1].result).toBe('lose'); // 7 vs 17
+    expect(s.seats[0].chips).toBe(110);
+  });
+
+  it('a 21 after a split pays even money, not the blackjack bonus', () => {
+    // Split tens: 10+A = 21 on each hand (auto-stands), dealer 10+7=17.
+    let s = startWithDeck([card(13, 'h'), card(10, 'c'), card(10, 's'), card(7, 'd')], [card(14, 's'), card(14, 'h')]);
+    s = apply(s, 0, { t: 'split' });
+    expect(s.phase).toBe('roundEnd');
+    const hands = seatHands(s.seats[0]);
+    expect(hands[0].status).toBe('stood'); // not 'blackjack'
+    expect(hands[0].result).toBe('win');
+    expect(hands[1].result).toBe('win');
+    // 90 − 10 (split stake) = 80, then both hands return 20 each = 120.
+    // A natural 3:2 would have paid 15 per hand (130).
+    expect(s.seats[0].chips).toBe(120);
+  });
+
+  it('re-splits up to four hands', () => {
+    // Seat has 8♥ 8♠; the deck hands out 8♦, 8♣ (re-split), then 2♥, 3♠, 4♥, 5♠.
+    let s = startWithDeck(
+      [card(8, 'h'), card(10, 'c'), card(8, 's'), card(7, 'd')],
+      [card(8, 'd'), card(8, 'c'), card(2, 'h'), card(3, 's'), card(4, 'h'), card(5, 's')],
+    );
+    s = apply(s, 0, { t: 'split' }); // [8♥8♦] [8♠8♣]
+    expect(seatHands(s.seats[0])).toHaveLength(2);
+    s = apply(s, 0, { t: 'split' }); // [8♥2♥] [8♦3♠] [8♠8♣]
+    expect(seatHands(s.seats[0])).toHaveLength(3);
+    s = apply(s, 0, { t: 'stand' }); // hand 1 active
+    s = apply(s, 0, { t: 'stand' }); // hand 2 (8♠8♣) active -> re-split
+    expect(s.seats[0].handIndex).toBe(2);
+    expect(canSplit(s, 0)).toBe(true);
+    s = apply(s, 0, { t: 'split' }); // [8♥2♥] [8♦3♠] [8♠4♥] [8♣5♠]
+    expect(seatHands(s.seats[0])).toHaveLength(4);
+    expect(s.seats[0].chips).toBe(60); // 90 − 10 − 10 − 10
+  });
+
+  it('split keeps chips + live bets conserved', () => {
+    let s = startWithDeck([card(8, 'h'), card(10, 'c'), card(8, 's'), card(7, 'd')], [card(10, 's'), card(9, 'h')]);
+    const before = s.seats[0].chips + s.seats[0].bet;
+    s = apply(s, 0, { t: 'split' });
+    const live = seatHands(s.seats[0]).reduce((sum, hand) => sum + hand.bet, 0);
+    expect(s.seats[0].chips + live).toBe(before);
   });
 });

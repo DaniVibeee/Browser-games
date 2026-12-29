@@ -22,6 +22,8 @@ export interface PkSeat {
   acted: boolean;
   bot: boolean;
   gone: boolean;
+  /** Voluntarily skipping hands; keeps their chips and is dealt in again when they return. */
+  sittingOut: boolean;
   /** Extra chips added via rebuys during this session. */
   addOn: number;
   lastAction?: 'fold' | 'check' | 'call' | 'raise' | 'allin';
@@ -58,6 +60,8 @@ export interface PkState {
   history: PkLog[];
   /** Starting stack of the session (also the rebuy size). */
   initialChips: number;
+  /** Latest quick reaction from the table (host-authoritative, synced to rooms). */
+  emote: { seat: number; emoji: string; seq: number } | null;
   settings: {
     blindIncreaseEvery: number;
     actionTimer: number;
@@ -73,7 +77,18 @@ export type PkAction =
   | { t: 'raise'; to: number }
   | { t: 'allin' }
   | { t: 'rebuy' }
+  | { t: 'sitOut'; value: boolean }
+  | { t: 'emote'; emoji: string }
   | { t: 'next' };
+
+/** Quick reactions allowed at the poker table. */
+export const POKER_EMOTES = ['👍', '🔥', '😂', '😱', '🎉', '🤔'] as const;
+
+/** Test seam: replace Math.random for shuffles and bot decisions. */
+let pokerRng: () => number = Math.random;
+export function __setPokerRngForTest(rng: (() => number) | null) {
+  pokerRng = rng ?? Math.random;
+}
 
 const clone = (s: PkState): PkState => structuredClone(s);
 const liveSeats = (s: PkState) => s.seats.filter((seat) => !seat.folded && !seat.gone);
@@ -105,20 +120,11 @@ function drawN(s: PkState, n: number): Card[] {
   return out;
 }
 
-/** Four-color deck: reds first, then blacks, each in ascending rank order. */
-function makeFourColorDeck(): Card[] {
-  const deck: Card[] = [];
-  for (const suit of ['h', 'd'] as Card['s'][]) {
-    for (let rank = 2; rank <= 14; rank++) deck.push({ r: rank, s: suit });
-  }
-  for (const suit of ['s', 'c'] as Card['s'][]) {
-    for (let rank = 2; rank <= 14; rank++) deck.push({ r: rank, s: suit });
-  }
-  return deck;
-}
-
-export function deckForStyle(style?: 'standard' | 'four'): Card[] {
-  if (style === 'four') return makeFourColorDeck();
+/**
+ * The deck contents are identical for both styles — the "four" style only
+ * changes how suits are coloured in the UI (see suitColor in core/cards).
+ */
+export function deckForStyle(_style?: 'standard' | 'four'): Card[] {
   return makeDeck();
 }
 
@@ -152,7 +158,7 @@ function startHand(state: PkState): PkState {
     s.smallBlind *= 2;
     s.bigBlind *= 2;
   }
-  s.deck = shuffle(deckForStyle(s.settings.deckStyle));
+  s.deck = shuffle(deckForStyle(s.settings.deckStyle), pokerRng);
   s.board = [];
   s.showdown = null;
   s.winners = [];
@@ -168,7 +174,7 @@ function startHand(state: PkState): PkState {
     seat.allIn = false;
     seat.acted = false;
     seat.lastAction = undefined;
-    seat.folded = seat.gone || seat.chips <= 0;
+    seat.folded = seat.gone || seat.chips <= 0 || seat.sittingOut;
   }
 
   const live = s.seats.map((_, index) => index).filter((index) => !s.seats[index].folded);
@@ -219,6 +225,7 @@ export function create(seeds: SeatSeed[], rawSettings?: Partial<PokerSettings>):
       acted: false,
       bot: !!seed.bot,
       gone: !!seed.gone,
+      sittingOut: false,
       addOn: 0,
     })),
     currentBet: 0,
@@ -233,6 +240,7 @@ export function create(seeds: SeatSeed[], rawSettings?: Partial<PokerSettings>):
     handNo: 0,
     potWon: 0,
     history: [],
+    emote: null,
     initialChips: seeds.find((seed) => !seed.gone && seed.chips > 0)?.chips ?? 0,
     settings: {
       blindIncreaseEvery: settings.blindIncreaseEvery,
@@ -353,8 +361,42 @@ function advance(s: PkState): PkState {
 }
 
 export function apply(state: PkState, seatIndex: number, action: PkAction): PkState {
+  if (action.t === 'emote') {
+    const seat = state.seats[seatIndex];
+    if (!seat || !(POKER_EMOTES as readonly string[]).includes(action.emoji)) return state;
+    const s = clone(state);
+    s.emote = { seat: seatIndex, emoji: action.emoji, seq: (state.emote?.seq ?? 0) + 1 };
+    return s;
+  }
+
+  if (action.t === 'sitOut') {
+    const seat = state.seats[seatIndex];
+    if (!seat || seat.gone || seat.bot) return state;
+    const value = action.value === true;
+    if (seat.sittingOut === value) return state;
+    const s = clone(state);
+    const target = s.seats[seatIndex];
+    target.sittingOut = value;
+    s.log = { key: value ? 'poker.log.sitOut' : 'poker.log.sitBack', vars: { name: target.name } };
+    // Sitting out mid-hand folds the hand in progress; the seat keeps its chips.
+    if (value && !target.folded && s.phase !== 'handOver') {
+      target.folded = true;
+      target.acted = true;
+      target.lastAction = 'fold';
+      if (s.turn === seatIndex) {
+        const next = advance(s);
+        if (next.log) next.history = [...next.history, next.log];
+        return next;
+      }
+    }
+    return s;
+  }
+
   if (action.t === 'next') {
     if (state.phase !== 'handOver' || seatIndex !== 0) return state;
+    // Do not deal a hand with fewer than two players in it.
+    const eligible = state.seats.filter((seat) => !seat.gone && !seat.sittingOut && seat.chips > 0).length;
+    if (eligible < 2) return state;
     const next = startHand(state);
     if (next.log) next.history = [...next.history, next.log];
     return next;
@@ -466,7 +508,7 @@ function botAction(state: PkState): PkAction {
   const strength = strengthOf(seat.cards, state.board);
   const maxTarget = seat.bet + seat.chips;
   const minTarget = state.currentBet + state.minRaise;
-  const roll = Math.random();
+  const roll = pokerRng();
 
   const tryRaise = (): PkAction => {
     if (maxTarget <= state.currentBet) return { t: 'call' };
@@ -499,6 +541,8 @@ export const module: GameModule<PkState, PkAction> = {
     if (state.phase !== 'handOver') return false;
     const solvent = state.seats.filter((seat) => !seat.gone && seat.chips > 0);
     if (solvent.length <= 1) return true;
+    // A player sitting out keeps their chips: the table stays open for them.
+    if (state.seats.some((seat) => seat.sittingOut && seat.chips > 0)) return false;
     // Without rebuys the human busting out ends the solo session; with rebuys
     // the player is a spectator until they rebuy at the end of the hand.
     if (!state.settings.rebuy && state.seats[0] && state.seats[0].chips <= 0) return true;

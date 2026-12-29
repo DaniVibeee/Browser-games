@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { deckForStyle } from '../../src/games/poker/logic';
-import type { Card } from '../../src/games/core/cards';
+import { makeDeck, suitColor, type Card } from '../../src/games/core/cards';
 
 /**
- * Phase 3 deck-style guard: every supported deck style must produce a full,
- * valid 52-card deck using the real Card fields (`r` rank, `s` suit). This
- * catches the { rank, s } field-name mistake that broke the four-color builder.
+ * Deck-style guard: every supported style produces a full valid 52-card deck
+ * (real `r`/`s` Card fields) and the four-colour style really colours each
+ * suit differently in the UI helper.
  */
 describe('poker deck styles', () => {
   for (const style of ['standard', 'four'] as const) {
@@ -28,8 +28,28 @@ describe('poker deck styles', () => {
         ids.add(`${card.r}${card.s}`);
       }
 
-      // 52 distinct rank+suit combinations (no duplicates / no missing cards).
       expect(ids.size).toBe(52);
     });
   }
+
+  it('four-colour deck has the exact same cards as a standard deck (it is a rendering style)', () => {
+    const key = (c: Card) => `${c.r}${c.s}`;
+    expect(deckForStyle('four').map(key).sort()).toEqual(makeDeck().map(key).sort());
+  });
+
+  it('four-colour palette gives every suit its own colour', () => {
+    expect(suitColor('s', true)).toBe('black');
+    expect(suitColor('h', true)).toBe('red');
+    expect(suitColor('d', true)).toBe('blue');
+    expect(suitColor('c', true)).toBe('green');
+    // All four suits are distinct.
+    expect(new Set((['s', 'h', 'd', 'c'] as const).map((s) => suitColor(s, true))).size).toBe(4);
+  });
+
+  it('standard palette only uses red and black', () => {
+    expect(suitColor('s')).toBe('black');
+    expect(suitColor('c')).toBe('black');
+    expect(suitColor('h')).toBe('red');
+    expect(suitColor('d')).toBe('red');
+  });
 });

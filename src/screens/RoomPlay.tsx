@@ -372,7 +372,7 @@ export function RoomPlay({
       : players.map((p) => p.name);
     const canEnd = isHost && !!entry.module.canCashOut;
     return (
-      <main className="main">
+      <main className="main game-main">
         {isHost && lostNames.length > 0 ? (
           <div className="conn-banner" role="status">
             <WifiOff size={15} aria-hidden />

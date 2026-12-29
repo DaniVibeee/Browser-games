@@ -17,6 +17,12 @@ export function App() {
   const [route, setRoute] = useState<Route>({ name: 'home' });
   const { prefs } = usePrefs();
 
+  // Every screen change starts at the top (Setup screens are long; pressing
+  // Play at the bottom must not leave the game scrolled halfway down).
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [route]);
+
   // Keep the synth in sync with the stored sound preferences.
   useEffect(() => {
     configureSound({ enabled: prefs.sound, volume: prefs.volume });
@@ -48,7 +54,7 @@ export function App() {
 
   return (
     <div className="app">
-      <Header onHome={route.name === 'play' ? () => undefined : goHome} />
+      <Header onHome={goHome} />
 
       {route.name === 'home' ? <Home onPick={goSetup} /> : null}
 

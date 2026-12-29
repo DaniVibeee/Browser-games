@@ -2,8 +2,10 @@ import type {
   BlackjackSettings,
   GameId,
   GameSettings,
+  OneSettings,
   PokerSettings,
   RouletteSettings,
+  SixtysixSettings,
 } from '../types';
 
 /** Per-game host settings: defaults, validation and UI presets. */
@@ -38,6 +40,19 @@ export const ROULETTE_DEFAULTS: RouletteSettings = {
   spinTimer: 0,
 };
 
+/** Classic One by default — every house rule is opt-in. */
+export const ONE_DEFAULTS: OneSettings = {
+  stacking: false,
+  jumpIn: false,
+  sevenZero: false,
+  wildChallenge: false,
+};
+
+export const SIXSIX_DEFAULTS: SixtysixSettings = {
+  matchTo11: true,
+  declareQueenOnly: false,
+};
+
 const int = (value: unknown, min: number, max: number, fallback: number): number => {
   const n = Math.floor(Number(value));
   if (!Number.isFinite(n)) return fallback;
@@ -52,6 +67,10 @@ export function defaultSettings(gameId: GameId): GameSettings {
       return { ...POKER_DEFAULTS };
     case 'roulette':
       return { ...ROULETTE_DEFAULTS };
+    case 'one':
+      return { ...ONE_DEFAULTS };
+    case 'sixtysix':
+      return { ...SIXSIX_DEFAULTS };
     default:
       return {};
   }
@@ -98,6 +117,18 @@ export function sanitizeSettings(gameId: GameId, raw: unknown): GameSettings {
         spinTimer: int(input.spinTimer, 0, 300, d.spinTimer),
       } satisfies RouletteSettings;
     }
+    case 'one':
+      return {
+        stacking: input.stacking === true,
+        jumpIn: input.jumpIn === true,
+        sevenZero: input.sevenZero === true,
+        wildChallenge: input.wildChallenge === true,
+      } satisfies OneSettings;
+    case 'sixtysix':
+      return {
+        matchTo11: input.matchTo11 !== false,
+        declareQueenOnly: input.declareQueenOnly === true,
+      } satisfies SixtysixSettings;
     default:
       return {};
   }
@@ -132,6 +163,17 @@ export function describeSettings(
     if (s.blindIncreaseEvery > 0) out.push(t('room.sum.pkIncrease', { n: s.blindIncreaseEvery }));
     if (s.actionTimer > 0) out.push(t('room.sum.pkTimer', { n: s.actionTimer }));
     out.push(`${t('setup.pkRebuy')}: ${onOff(s.rebuy)}`);
+    if (s.deckStyle === 'four') out.push(t('pk.deckFourColor'));
+  } else if (gameId === 'one') {
+    const s = settings as OneSettings;
+    if (s.stacking) out.push(t('setup.oneStacking'));
+    if (s.jumpIn) out.push(t('setup.oneJumpIn'));
+    if (s.sevenZero) out.push(t('setup.oneSevenZero'));
+    if (s.wildChallenge) out.push(t('setup.oneWildChallenge'));
+  } else if (gameId === 'sixtysix') {
+    const s = settings as SixtysixSettings;
+    out.push(`${t('s66.matchLabel')}: ${s.matchTo11 ? t('s66.match11') : t('s66.singleHand')}`);
+    out.push(`${t('s66.declareLabel')}: ${s.declareQueenOnly ? t('s66.queenOnly') : t('s66.allowKing')}`);
   } else if (gameId === 'roulette') {
     const s = settings as RouletteSettings;
     out.push(

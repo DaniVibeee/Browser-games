@@ -38,7 +38,8 @@ export interface S66State {
   seats: S66Seat[];
   turn: number;
   trick: Array<{ seat: number; card: Card }>;
-  phase: 'playing' | 'over';
+  /** handOver = the hand is scored and the host deals the next one (match play). */
+  phase: 'playing' | 'handOver' | 'over';
   winner: number | null;
   log: S66Log | null;
   pot: number;
@@ -52,6 +53,12 @@ export interface S66State {
   lastGamePoints: number | null;
   /** Variant: marriages may only be declared when leading the Queen (not King). */
   declareQueenOnly: boolean;
+  /** Match play: keep dealing hands until someone reaches 11 game points. */
+  matchTo11: boolean;
+  /** 1-based number of the current hand. */
+  handNo: number;
+  /** Seat that won the most recent hand (set when phase === 'handOver' or 'over'). */
+  handWinner: number | null;
 }
 
 export type S66Action =
@@ -59,6 +66,7 @@ export type S66Action =
   | { t: 'declare' }
   | { t: 'swap9' }
   | { t: 'close' }
+  | { t: 'nextHand' }
   | { t: 'setDeclareQueenOnly'; value: boolean };
 
 /** First to this many Santase game points wins the match. */
@@ -100,6 +108,7 @@ export function create(seeds: SeatSeed[], pot: number, rawSettings?: unknown): S
   const deck = shuffle(makeDeck(S66_RANKS));
   const opts = (rawSettings && typeof rawSettings === 'object' ? rawSettings : {}) as {
     declareQueenOnly?: boolean;
+    matchTo11?: boolean;
   };
   const seats: S66Seat[] = seeds.map((seed) => ({
     name: seed.name,
@@ -137,7 +146,44 @@ export function create(seeds: SeatSeed[], pot: number, rawSettings?: unknown): S
     matchScore: [0, 0],
     lastGamePoints: null,
     declareQueenOnly: opts.declareQueenOnly === true,
+    // Legacy direct calls (no settings object) keep the one-hand session used
+    // by older tests; the app always passes sanitized settings (matchTo11: true).
+    matchTo11: opts.matchTo11 === true,
+    handNo: 1,
+    handWinner: null,
   };
+}
+
+/** Deals a fresh hand for the next game of a match, keeping chips and match score. */
+function startNextHand(state: S66State): S66State {
+  const s = clone(state);
+  const deck = shuffle(makeDeck(S66_RANKS));
+  s.handNo += 1;
+  for (const seat of s.seats) {
+    seat.hand = [];
+    seat.points = 0;
+    seat.tricks = 0;
+  }
+  for (let i = 0; i < 6; i++) {
+    for (const seat of s.seats) {
+      const card = deck.pop();
+      if (card) seat.hand.push(card);
+    }
+  }
+  const trumpCard = deck.pop() as Card;
+  s.stock = deck;
+  s.trumpCard = trumpCard;
+  s.trumpSuit = trumpCard.s;
+  s.trick = [];
+  s.lastTrickWinner = null;
+  s.closed = false;
+  s.closer = null;
+  s.handWinner = null;
+  s.lastGamePoints = null;
+  s.phase = 'playing';
+  s.turn = (s.handNo - 1) % 2; // the lead alternates between hands
+  s.log = { key: 's66.log.newHand', vars: { n: s.handNo } };
+  return s;
 }
 
 function drawOne(s: S66State): Card | null {
@@ -192,21 +238,53 @@ function trickScore(card: Card, led: Card['s'], trump: Card['s']): number {
   return 0;
 }
 
-function finish(s: S66State, winner: number, key = 's66.log.win') {
+/** Ends the whole session: the champion takes the pot exactly once. */
+function finishMatch(s: S66State, champion: number, key = 's66.log.win') {
   s.phase = 'over';
-  s.winner = winner;
+  s.winner = champion;
+  // Each seat keeps the stack it started with (starting chips − stake); the
+  // winner takes the whole pot once. Total chips stay conserved.
+  s.seats[champion].chips += s.pot;
+  if (key === 's66.log.match') {
+    s.log = {
+      key,
+      vars: { name: s.seats[champion].name, a: s.matchScore[0], b: s.matchScore[1] },
+    };
+  } else {
+    s.log = { key, vars: { name: s.seats[champion].name } };
+  }
+}
 
+/**
+ * A hand finished. In match play the game points go to the match score: the
+ * pot is awarded once someone reaches 11, otherwise the host deals the next hand.
+ */
+function finish(s: S66State, winner: number, key = 's66.log.win') {
   // Santase match (game) points: score the hand winner against the loser.
   const loser = winner === 0 ? 1 : 0;
   const loserSeat = s.seats[loser];
   const gp = loserSeat ? gamePointsFor(loserSeat.points, loserSeat.tricks) : 1;
   s.lastGamePoints = gp;
   s.matchScore = addGamePoints(s.matchScore, winner, gp);
+  s.handWinner = winner;
 
-  // Each seat keeps the stack it started with (starting chips − stake); the
-  // winner takes the whole pot once. Total chips stay conserved.
-  s.seats[winner].chips += s.pot;
-  s.log = { key, vars: { name: s.seats[winner].name } };
+  if (s.matchTo11) {
+    const champion = matchWinner(s.matchScore);
+    if (champion !== null) {
+      finishMatch(s, champion, 's66.log.match');
+      return;
+    }
+    s.phase = 'handOver';
+    s.turn = 0; // seat 0 (host / solo player) deals the next hand
+    s.log = {
+      key: key === 's66.log.declare' ? 's66.log.declareHand' : 's66.log.hand',
+      vars: { name: s.seats[winner].name, n: gp },
+    };
+    return;
+  }
+
+  // Single-hand session: the hand winner takes the pot straight away.
+  finishMatch(s, winner, key);
 }
 
 function resolveTrick(s: S66State): S66State {
@@ -249,6 +327,11 @@ function resolveTrick(s: S66State): S66State {
 }
 
 export function apply(state: S66State, seatIndex: number, action: S66Action): S66State {
+  // Between hands of a match, the host (seat 0) deals the next hand.
+  if (action.t === 'nextHand') {
+    if (state.phase !== 'handOver' || seatIndex !== 0) return state;
+    return startNextHand(state);
+  }
   if (state.phase !== 'playing') return state;
   const seat = state.seats[seatIndex];
   if (!seat || seat.gone) return state;
@@ -383,13 +466,19 @@ export const module: GameModule<S66State, S66Action> = {
     return state.seats[seat]?.chips ?? 0;
   },
   actor(state) {
-    return state.phase === 'playing' ? state.turn : null;
+    if (state.phase === 'playing') return state.turn;
+    if (state.phase === 'handOver') return 0; // host deals the next hand
+    return null;
   },
   summary(state) {
     if (state.winner === null) return null;
     return { key: 'results.winner', vars: { name: state.seats[state.winner]?.name ?? '' } };
   },
   next(state) {
+    if (state.phase === 'handOver') {
+      // Bot-vs-bot tables deal themselves; a human host presses the button.
+      return state.seats[0]?.bot ? { seat: 0, action: { t: 'nextHand' } } : null;
+    }
     if (state.phase !== 'playing') return null;
     const seat = state.seats[state.turn];
     if (!seat?.bot) return null;
@@ -399,11 +488,11 @@ export const module: GameModule<S66State, S66Action> = {
     return { seat: state.turn, action: { t: 'play', cardId: cardId(card) } };
   },
   removeSeat(state, seatIndex) {
-    if (!state.seats[seatIndex] || state.phase !== 'playing') return state;
+    if (!state.seats[seatIndex] || (state.phase !== 'playing' && state.phase !== 'handOver')) return state;
     const s = clone(state);
     s.seats[seatIndex].gone = true;
     const other = s.seats.findIndex((seat) => !seat.gone);
-    if (other >= 0) finish(s, other, 's66.log.win');
+    if (other >= 0) finishMatch(s, other, 's66.log.win');
     return s;
   },
 };

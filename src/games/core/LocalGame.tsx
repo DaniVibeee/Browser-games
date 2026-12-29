@@ -58,9 +58,10 @@ export function LocalGame<S, A>({
     if (!state || module.isOver(state)) return;
     const pending = module.next?.(state);
     if (!pending) return;
+    const delay = module.nextDelay?.(state, pending) ?? botDelay;
     const timer = window.setTimeout(() => {
       setState((current) => module.apply(current, pending.seat, pending.action));
-    }, botDelay);
+    }, delay);
     return () => window.clearTimeout(timer);
   }, [state, module, botDelay]);
 
@@ -113,7 +114,7 @@ export function LocalGame<S, A>({
   const myTurn = module.actor ? module.actor(state) === 0 : true;
 
   return (
-    <main className="main">
+    <main className="main game-main">
       <View
         state={state}
         me={0}

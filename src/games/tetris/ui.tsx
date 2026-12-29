@@ -322,6 +322,14 @@ export function TetrisSolo({ onFinish }: SoloProps) {
         'ArrowDown',
         'ArrowUp',
         ' ',
+        'w',
+        'W',
+        'a',
+        'A',
+        's',
+        'S',
+        'd',
+        'D',
         'x',
         'X',
         'z',
@@ -352,6 +360,8 @@ export function TetrisSolo({ onFinish }: SoloProps) {
           input.down = true;
           break;
         case 'ArrowUp':
+        case 'w':
+        case 'W':
         case 'x':
         case 'X':
           if (rotateActive(state, 1)) {

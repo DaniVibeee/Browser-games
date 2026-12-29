@@ -5,9 +5,19 @@ import type { GameViewProps } from '../core/types';
 import { GameBar } from '../../ui/GameBar';
 import { FlippableCard, HiddenCard, PlayingCard } from '../../ui/PlayingCard';
 import { sfx } from '../../sound/sound';
+import { motionScale, usePrefs } from '../../settings/prefs';
 import type { PkAction, PkSeat, PkState } from './logic';
-import { potTotal } from './logic';
+import { POKER_EMOTES, potTotal } from './logic';
 import { bestScore, categoryKey } from './eval';
+
+interface ChipFlight {
+  id: number;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  delay: number;
+}
 
 function SeatBadge({ seat, dealer, me, t }: { seat: PkSeat; dealer: boolean; me: boolean; t: (k: string) => string }) {
   return (
@@ -31,6 +41,18 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
   const [confirmAllIn, setConfirmAllIn] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showStrength, setShowStrength] = useState(true);
+  const { prefs } = usePrefs();
+  const motion = motionScale(prefs);
+
+  // Chip flights (bet -> pot, pot -> winner) and the reaction bubble.
+  const [flights, setFlights] = useState<ChipFlight[]>([]);
+  const flightId = useRef(0);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const potRef = useRef<HTMLDivElement | null>(null);
+  const prevBetsRef = useRef<Record<number, number>>({});
+  const prevPhaseRef = useRef(state.phase);
+  const prevHandRef = useRef(state.handNo);
+  const [bubble, setBubble] = useState<{ seat: number; emoji: string } | null>(null);
 
   const mine = state.seats[me];
   const myTurn = state.turn === me && state.phase !== 'handOver' && !mine?.folded && !mine?.allIn;
@@ -42,6 +64,7 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
   const canRaise = maxRaiseTo > state.currentBet;
   const showdown = state.showdown;
   const handOver = state.phase === 'handOver';
+  const fourColor = state.settings.deckStyle === 'four';
 
   // Deal / flip sounds.
   const holeCount = state.seats.reduce((sum, seat) => sum + seat.cards.length, 0);
@@ -56,7 +79,88 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
     seenBoard.current = state.board.length;
   }, [state.board.length]);
 
+  // Detect chips moving to the pot and (at the end of a hand) from the pot to the winners.
+  useEffect(() => {
+    const shell = shellRef.current;
+    const potEl = potRef.current;
+    if (!shell || !potEl) return;
+    if (prevHandRef.current !== state.handNo) {
+      prevHandRef.current = state.handNo;
+      prevBetsRef.current = {};
+    }
+    const wasHandOver = prevPhaseRef.current === 'handOver';
+    prevPhaseRef.current = state.phase;
+    if (motion <= 0.01) return;
+    const shellRect = shell.getBoundingClientRect();
+    const potRect = potEl.getBoundingClientRect();
+    if (!shellRect.width || !potRect.width) return;
+    const potX = potRect.left + potRect.width / 2 - shellRect.left;
+    const potY = potRect.top + potRect.height / 2 - shellRect.top;
+    const seatPoint = (seatIndex: number): { x: number; y: number } | null => {
+      const el = shell.querySelector(`[data-pk-seat="${seatIndex}"]`) as HTMLElement | null;
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      if (!r.width) return null;
+      return { x: r.left + r.width / 2 - shellRect.left, y: r.top + r.height / 2 - shellRect.top };
+    };
+    const spawned: ChipFlight[] = [];
+    for (let index = 0; index < state.seats.length; index++) {
+      const seat = state.seats[index];
+      const before = prevBetsRef.current[index] ?? 0;
+      const now = seat.totalBet;
+      if (now > before && state.phase !== 'handOver') {
+        const from = seatPoint(index);
+        if (from) {
+          spawned.push({
+            id: ++flightId.current,
+            x: from.x,
+            y: from.y,
+            dx: potX - from.x,
+            dy: potY - from.y,
+            delay: spawned.length * 45,
+          });
+        }
+      }
+      prevBetsRef.current[index] = now;
+    }
+    if (state.phase === 'handOver' && !wasHandOver && state.winners.length) {
+      state.winners.forEach((winner, order) => {
+        const to = seatPoint(winner);
+        if (to) {
+          spawned.push({
+            id: ++flightId.current,
+            x: potX,
+            y: potY,
+            dx: to.x - potX,
+            dy: to.y - potY,
+            delay: order * 60,
+          });
+        }
+      });
+    }
+    if (spawned.length) {
+      setFlights((current) => [...current.slice(-16), ...spawned]);
+      const ids = new Set(spawned.map((flight) => flight.id));
+      window.setTimeout(() => {
+        setFlights((current) => current.filter((flight) => !ids.has(flight.id)));
+      }, 950);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state]);
+
+  // Reaction bubble (auto-hides).
+  const emoteSeq = state.emote?.seq ?? 0;
+  useEffect(() => {
+    if (!state.emote) return;
+    setBubble({ seat: state.emote.seat, emoji: state.emote.emoji });
+    const timer = window.setTimeout(() => setBubble(null), 1800);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [emoteSeq]);
+
   if (!mine) return null;
+
+  const eligible = state.seats.filter((seat) => !seat.gone && !seat.sittingOut && seat.chips > 0).length;
 
   // Hand-strength hint (toggleable).
   const strengthLabel = t(categoryKey(bestScore([...mine.cards, ...state.board])));
@@ -86,7 +190,23 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
   };
 
   return (
-    <div className="game-shell">
+    <div className="game-shell pk-shell" ref={shellRef}>
+      {flights.map((flight) => (
+        <span
+          key={flight.id}
+          className="pk-fly"
+          aria-hidden
+          style={
+            {
+              left: flight.x,
+              top: flight.y,
+              '--fly-x': `${flight.dx}px`,
+              '--fly-y': `${flight.dy}px`,
+              '--fly-delay': `${flight.delay}ms`,
+            } as CSSProperties
+          }
+        />
+      ))}
       <GameBar
         title={t('game.poker.title')}
         status={`${t('poker.handNo', { n: state.handNo })} · ${t('poker.blinds', {
@@ -109,15 +229,22 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
             index === me ? null : (
               <div
                 key={index}
+                data-pk-seat={index}
                 className={[
                   'pk-seat',
                   state.turn === index && !handOver ? 'active' : '',
                   seat.folded ? 'folded' : '',
+                  seat.sittingOut ? 'sitting-out' : '',
                   handOver && state.winners.includes(index) ? 'win' : '',
                 ]
                   .filter(Boolean)
                   .join(' ')}
               >
+                {bubble?.seat === index ? (
+                  <span key={`${emoteSeq}-${index}`} className="pk-emote-bubble" aria-live="polite">
+                    {bubble.emoji}
+                  </span>
+                ) : null}
                 {timerIndex === index && actionTimerOn && !handOver ? (
                   <span
                     className="pk-timer-ring"
@@ -135,7 +262,7 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
                         style={{ '--i': cardIndex * state.seats.length + index, '--deal-dur': '260ms' } as CSSProperties}
                       >
                         {revealed ? (
-                          <PlayingCard card={card} size="sm" />
+                          <PlayingCard card={card} size="sm" fourColor={fourColor} />
                         ) : (
                           <HiddenCard size="sm" />
                         )}
@@ -147,6 +274,7 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
                   {seat.bet > 0 ? <span className="pk-bet">{formatCoins(seat.bet)}</span> : null}
                   {seat.lastAction ? <span className="pk-action">{t(`poker.act.${seat.lastAction}`)}</span> : null}
                   {seat.allIn ? <span className="badge">{t('poker.allInBadge')}</span> : null}
+                  {seat.sittingOut ? <span className="badge">{t('poker.sittingOut')}</span> : null}
                 </div>
                 {showdown?.some((entry) => entry.seat === index) ? (
                   <span className="pk-hand-name">
@@ -169,62 +297,99 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
                   className="card-deal"
                   style={{ '--i': index % 3, '--deal-y': '-28px', '--deal-r': '0deg' } as CSSProperties}
                 >
-                  <FlippableCard card={card} flipIn />
+                  <FlippableCard card={card} flipIn fourColor={fourColor} />
                 </span>
               );
             })}
           </div>
-          <div className="pk-pot">
+          <div className="pk-pot" ref={potRef}>
             <span className="muted tiny">{t('poker.pot')}</span>
             <strong>{formatCoins(pot || state.potWon)}</strong>
           </div>
           <div className="pk-log">{state.log ? t(state.log.key, state.log.vars) : ''}</div>
         </div>
+
+        {/* Your seat at the bottom-centre of the felt, like a real poker table. */}
+        <div className="pk-hero">
+          <div className={`pk-mine ${handOver && state.winners.includes(me) ? 'win' : ''}`}>
+            <div className="hand">
+              {mine.cards.map((card, index) => (
+                <span
+                  key={`${state.handNo}-${index}`}
+                  className="card-deal"
+                  style={{ '--i': index * state.seats.length + me, '--deal-dur': '300ms' } as CSSProperties}
+                >
+                  <PlayingCard card={card} size="xl" fourColor={fourColor} />
+                </span>
+              ))}
+            </div>
+            <div className="pk-my-info">
+              {mine.bet > 0 ? (
+                <span className="pk-bet">
+                  {t('poker.myBet')}: {formatCoins(mine.bet)}
+                </span>
+              ) : null}
+              {showdown?.some((entry) => entry.seat === me) ? (
+                <span className="pk-hand-name">
+                  {t(showdown.find((entry) => entry.seat === me)!.key)}
+                </span>
+              ) : null}
+              {mine.folded ? <span className="badge">{t('poker.act.fold')}</span> : null}
+              {mine.allIn ? <span className="badge">{t('poker.allInBadge')}</span> : null}
+              {mine.addOn > 0 ? (
+                <span className="muted small">
+                  {t('poker.rebuy')}: {formatCoins(mine.addOn)}
+                </span>
+              ) : null}
+            </div>
+          </div>
+          <div data-pk-seat={me} className="pk-my-seat">
+            <SeatBadge seat={mine} dealer={state.dealer === me} me t={t} />
+            {bubble?.seat === me ? (
+              <span key={`${emoteSeq}-me`} className="pk-emote-bubble mine" aria-live="polite">
+                {bubble.emoji}
+              </span>
+            ) : null}
+          </div>
+        </div>
       </div>
 
-      <div className="panel">
-        <SeatBadge seat={mine} dealer={state.dealer === me} me t={t} />
-        <div className={`pk-mine ${handOver && state.winners.includes(me) ? 'win' : ''}`}>
-          <div className="hand">
-            {mine.cards.map((card, index) => (
-              <span
-                key={`${state.handNo}-${index}`}
-                className="card-deal"
-                style={{ '--i': index * state.seats.length + me, '--deal-dur': '300ms' } as CSSProperties}
-              >
-                <PlayingCard card={card} size="lg" />
-              </span>
-            ))}
-          </div>
-          <div className="pk-my-info">
-            {mine.bet > 0 ? (
-              <span className="pk-bet">
-                {t('poker.myBet')}: {formatCoins(mine.bet)}
-              </span>
-            ) : null}
-            {showdown?.some((entry) => entry.seat === me) ? (
-              <span className="pk-hand-name">
-                {t(showdown.find((entry) => entry.seat === me)!.key)}
-              </span>
-            ) : null}
-            {mine.folded ? <span className="badge">{t('poker.act.fold')}</span> : null}
-            {mine.allIn ? <span className="badge">{t('poker.allInBadge')}</span> : null}
-            {mine.addOn > 0 ? (
-              <span className="muted small">
-                {t('poker.rebuy')}: {formatCoins(mine.addOn)}
-              </span>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
-          <button className="btn sm" onClick={() => setShowStrength((v) => !v)}>
+      <div className="panel pk-panel">
+        <div className="row pk-tools" style={{ flexWrap: 'wrap' }}>
+          <button className="btn sm" onClick={() => setShowStrength((v) => !v)} aria-pressed={showStrength}>
             {t('pk.handStrength')}: {showStrength ? strengthLabel : '—'}
           </button>
-          <button className="btn sm" onClick={() => setShowHistory((v) => !v)}>
+          <button className="btn sm" onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}>
             {t('pk.history')}
           </button>
+          <span className="spacer" />
+          <button
+            className={`btn sm ${mine.sittingOut ? 'gold' : ''}`}
+            onClick={() => {
+              sfx('click');
+              act({ t: 'sitOut', value: !mine.sittingOut });
+            }}
+          >
+            {mine.sittingOut ? t('poker.sitBack') : t('poker.sitOut')}
+          </button>
+          <span className="pk-emotes" role="group" aria-label={t('poker.emotes')}>
+            {POKER_EMOTES.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                className="pk-emote-btn"
+                onClick={() => {
+                  sfx('pop');
+                  act({ t: 'emote', emoji });
+                }}
+                aria-label={`${t('poker.emotes')} ${emoji}`}
+              >
+                {emoji}
+              </button>
+            ))}
+          </span>
         </div>
+        {mine.sittingOut ? <p className="hint">{t('poker.sitOutHint')}</p> : null}
         {confirmAllIn ? (
           <p className="hint" style={{ marginTop: 8 }}>
             {t('pk.confirmAllIn')}
@@ -262,7 +427,11 @@ export function PokerView({ state, me, act, cashOut }: GameViewProps<PkState, Pk
               </button>
             ) : null}
             {me === 0 ? (
-              <button className="btn primary" onClick={() => act({ t: 'next' })}>
+              <button
+                className="btn primary"
+                disabled={eligible < 2}
+                onClick={() => act({ t: 'next' })}
+              >
                 {t('poker.nextHand')}
               </button>
             ) : (

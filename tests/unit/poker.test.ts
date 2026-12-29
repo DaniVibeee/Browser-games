@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { Card, Suit } from '../../src/games/core/cards';
+import { makeRng } from '../../src/games/core/cards';
 import { bestScore, categoryKey, compareScores, evaluate5, strengthOf } from '../../src/games/poker/eval';
 import {
+  __setPokerRngForTest,
   apply,
   BIG_BLIND,
   create,
   module,
+  POKER_EMOTES,
   potTotal,
   SMALL_BLIND,
   type PkAction,
@@ -141,20 +144,26 @@ describe('poker betting engine', () => {
   });
 
   it('all-in heads-up runs the board out and pays exactly the pot', () => {
-    let s = create([
-      { name: 'A', chips: 500, bot: false },
-      { name: 'B', chips: 500, bot: false },
-    ]);
-    s = apply(s, s.turn, { t: 'allin' });
-    expect(s.seats[s.turn === 0 ? 0 : 1].allIn || s.seats[0].allIn || s.seats[1].allIn).toBe(true);
-    // The other seat calls all-in.
-    s = apply(s, s.turn, { t: 'call' });
-    // Both are all-in, so the board runs out automatically to showdown.
-    expect(s.phase).toBe('handOver');
-    expect(s.board.length).toBe(5);
-    expect(s.showdown).not.toBeNull();
-    expect(s.seats.reduce((sum, seat) => sum + seat.chips, 0)).toBe(1000);
-    expect(Math.max(...s.seats.map((seat) => seat.chips))).toBe(1000);
+    // Seeded RNG so the runout is deterministic (no random board tie flake).
+    __setPokerRngForTest(makeRng(7));
+    try {
+      let s = create([
+        { name: 'A', chips: 500, bot: false },
+        { name: 'B', chips: 500, bot: false },
+      ]);
+      s = apply(s, s.turn, { t: 'allin' });
+      expect(s.seats[s.turn === 0 ? 0 : 1].allIn || s.seats[0].allIn || s.seats[1].allIn).toBe(true);
+      // The other seat calls all-in.
+      s = apply(s, s.turn, { t: 'call' });
+      // Both are all-in, so the board runs out automatically to showdown.
+      expect(s.phase).toBe('handOver');
+      expect(s.board.length).toBe(5);
+      expect(s.showdown).not.toBeNull();
+      expect(s.seats.reduce((sum, seat) => sum + seat.chips, 0)).toBe(1000);
+      expect(Math.max(...s.seats.map((seat) => seat.chips))).toBe(1000);
+    } finally {
+      __setPokerRngForTest(null);
+    }
   });
 
   it('rejects raises below the minimum and over-stacked calls cap at all-in', () => {
@@ -194,6 +203,79 @@ describe('poker betting engine', () => {
       }
       expect(handsPlayed).toBeGreaterThan(0);
     }
+  });
+
+  it('sit-out folds the current hand, skips the seat while out, and deals them back in on return', () => {
+    __setPokerRngForTest(makeRng(21));
+    try {
+      let s = create([
+        { name: 'Me', chips: 1000, bot: false },
+        { name: 'B', chips: 1000, bot: true },
+        { name: 'C', chips: 1000, bot: true },
+      ]);
+      s = apply(s, 0, { t: 'sitOut', value: true });
+      expect(s.seats[0].sittingOut).toBe(true);
+      expect(s.seats[0].folded).toBe(true);
+      expect(s.seats[0].chips).toBeGreaterThan(0);
+      // Play the hand out with the bots.
+      let guard = 0;
+      while (s.phase !== 'handOver' && guard++ < 300) {
+        const next = module.next!(s);
+        if (!next) break;
+        s = apply(s, next.seat, next.action as PkAction);
+      }
+      expect(s.phase).toBe('handOver');
+      expect(module.isOver(s)).toBe(false); // sitting out keeps the session open
+      // Next hand: the sitting-out seat is not dealt in.
+      s = apply(s, 0, { t: 'next' });
+      expect(s.handNo).toBe(2);
+      expect(s.seats[0].cards).toHaveLength(0);
+      expect(s.seats[1].cards).toHaveLength(2);
+      expect(s.seats[2].cards).toHaveLength(2);
+      expect(s.turn).not.toBe(0);
+      // Return: play the bots' hand, then the next hand deals seat 0 in again.
+      guard = 0;
+      while (s.phase !== 'handOver' && guard++ < 300) {
+        const next = module.next!(s);
+        if (!next) break;
+        s = apply(s, next.seat, next.action as PkAction);
+      }
+      s = apply(s, 0, { t: 'sitOut', value: false });
+      expect(s.seats[0].sittingOut).toBe(false);
+      s = apply(s, 0, { t: 'next' });
+      expect(s.seats[0].cards).toHaveLength(2);
+    } finally {
+      __setPokerRngForTest(null);
+    }
+  });
+
+  it('next hand is refused while fewer than two players are eligible', () => {
+    let s = create([
+      { name: 'Me', chips: 1000, bot: false },
+      { name: 'B', chips: 1000, bot: true },
+    ]);
+    // Fold / sit out both seats' current hand.
+    s = apply(s, 0, { t: 'sitOut', value: true });
+    let guard = 0;
+    while (s.phase !== 'handOver' && guard++ < 100) {
+      const next = module.next!(s);
+      if (!next) break;
+      s = apply(s, next.seat, next.action as PkAction);
+    }
+    if (s.phase === 'handOver') {
+      // Only the bot is eligible now, so the host cannot deal a heads-up hand.
+      const before = s;
+      expect(apply(before, 0, { t: 'next' })).toBe(before);
+    }
+  });
+
+  it('emotes are stored as the latest reaction and unknown emoji are rejected', () => {
+    const s = create(threeBots(1000));
+    const one = apply(s, 0, { t: 'emote', emoji: POKER_EMOTES[0] });
+    expect(one.emote).toEqual({ seat: 0, emoji: POKER_EMOTES[0], seq: 1 });
+    const two = apply(one, 2, { t: 'emote', emoji: POKER_EMOTES[1] });
+    expect(two.emote).toEqual({ seat: 2, emoji: POKER_EMOTES[1], seq: 2 });
+    expect(apply(two, 1, { t: 'emote', emoji: '💀' })).toBe(two);
   });
 
   it('removeSeat folds the seat and keeps the hand consistent', () => {

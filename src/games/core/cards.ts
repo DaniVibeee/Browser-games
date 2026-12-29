@@ -30,6 +30,18 @@ export const SUIT_CHAR: Record<Suit, string> = { s: '♠', h: '♥', d: '♦', c
 
 export const isRed = (s: Suit) => s === 'h' || s === 'd';
 
+/** Text colour of a suit. Four-colour decks give every suit its own hue. */
+export type CardColor = 'red' | 'black' | 'blue' | 'green';
+export function suitColor(s: Suit, fourColor = false): CardColor {
+  if (fourColor) {
+    if (s === 'h') return 'red';
+    if (s === 'd') return 'blue';
+    if (s === 'c') return 'green';
+    return 'black';
+  }
+  return isRed(s) ? 'red' : 'black';
+}
+
 /** Full 52 card deck, optionally limited to a set of ranks. */
 export function makeDeck(ranks?: number[]): Card[] {
   const deck: Card[] = [];

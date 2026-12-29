@@ -43,8 +43,8 @@ export interface PokerSettings {
   /** Seconds per action before auto check/fold (0 = off). */
   actionTimer: number;
   rebuy: boolean;
-  /** Deck style: 'four' groups the deck reds then blacks (four-color deck). */
-  deckStyle?: 'standard' | 'four';
+  /** Deck style: 'four' colours every suit differently (spades black, hearts red, diamonds blue, clubs green). */
+  deckStyle: 'standard' | 'four';
 }
 
 export interface RouletteSettings {
@@ -57,10 +57,32 @@ export interface RouletteSettings {
   spinTimer: number;
 }
 
+/** Uno-style house rules for One. All off = the classic game. */
+export interface OneSettings {
+  /** Draw 2 / Draw 4 stack: the victim may answer with a matching draw card instead of drawing. */
+  stacking: boolean;
+  /** Play an identical card out of turn. */
+  jumpIn: boolean;
+  /** Playing a 7 swaps hands with a chosen player; playing a 0 rotates all hands. */
+  sevenZero: boolean;
+  /** A Wild Draw Four may be challenged; a guilty player draws the penalty instead. */
+  wildChallenge: boolean;
+}
+
+/** Santase settings: a match is played to 11 game points. */
+export interface SixtysixSettings {
+  /** Play a full match to 11 game points; the pot goes to the match winner. */
+  matchTo11: boolean;
+  /** Marriages may only be declared when leading the Queen (not the King). */
+  declareQueenOnly: boolean;
+}
+
 export type GameSettings =
   | BlackjackSettings
   | PokerSettings
   | RouletteSettings
+  | OneSettings
+  | SixtysixSettings
   | Record<string, never>;
 
 export interface GameMeta {

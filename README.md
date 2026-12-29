@@ -101,7 +101,9 @@ PeerJS only loads when someone opens or joins a room (code-split chunk).
 
 ### Game feel highlights
 
-- **Tetris** — fixed 120 Hz simulation loop, own key handling with DAS/ARR (adjustable), soft drop,
+- **Tetris** — fixed 120 Hz simulation loop, own key handling with DAS/ARR (adjustable), **WASD + arrows**
+  (W/↑/X rotate clockwise, Z/Ctrl counter-clockwise, A/D move, S/↓ soft drop with its own steady
+  accumulator so it never bursts, Space hard drop, C/Shift hold),
   SRS wall kicks, 500 ms lock delay with move resets, buffered one-shot inputs during line clears,
   ghost piece, hold, 7-bag; canvas renderer with cell gloss, lock flash, line-clear flash/collapse
   and level-up pulse; touch buttons with press-and-hold plus swipe/tap gestures on the board.
@@ -112,12 +114,60 @@ PeerJS only loads when someone opens or joins a room (code-split chunk).
   colour picker modal. Room clients apply deterministic actions optimistically.
 - **Roulette** — eased wheel spin with a ball that orbits and drops into the pocket, bouncing
   chips, winning bets highlighted.
-- **Ludo** — dice shake, pieces travel hop-by-hop along the path (captures arc back to the yard),
-  movable pieces pulse.
+- **Ludo** — reference-picture board geometry in the casino palette (octagonal coloured yards with
+  white sockets, blue TL / red TR / yellow BR / green BL, matching coloured home lanes, entry arrows,
+  pip dice), dice shake, pieces travel hop-by-hop along the path (captures arc back to the yard),
+  legal destinations pulse, and movable pieces can be **dragged and dropped** onto a glowing
+  destination (or tapped).
 - **Solitaire** — rebuilt Klondike: board sized from CSS variables so 7 columns fit any screen (390px included), self-drawn SVG cards (classic pip layouts, court figures, blue patterned back), 3-card waste fan with only the top card playable, unassigned foundations (first Ace claims a pile), pointer-capture drag with grab offset kept under the cursor and a fixed rAF overlay (stacks keep their spacing, snap back on invalid drops), click auto-move (single / double / off) with shake on no legal move, draw 1 / draw 3, unlimited undo (Ctrl+Z) with fly-back animation, hint, auto-complete, deal/draw/flip animations, K-completes-foundation glow, optional Standard/Vegas scoring, always-solvable deals (bounded solver), restart this deal, timer that pauses on a hidden tab, saved game in `localStorage`, stats, and a canvas win cascade with bouncing cards and a results card.
 - **Fishing** — cast arc, bobber ripples, bite shake, reel timing.
 - **Money** — no shared wallet; each session shows a per-player results table (start / end / profit),
   lifetime stats per game, a hero count-up, win/lose sound and a subtle spark burst.
+
+### Table layout pass
+
+- **Floating chrome everywhere** — the old full-width sticky header is gone. The logo floats in the
+  top-left corner (clicking it always returns to the main menu, even mid-game) and sound / settings /
+  language float in the top-right; the in-game title line is a compact single row so the table gets
+  the height.
+- **Real-table card layouts** — Poker is an oval felt table (wooden rail, seats across the top,
+  board and pot in the centre, your hole cards big at the bottom-centre, controls below). Blackjack
+  is a tall felt table with the arched dealer area on top and your hand big at the bottom. 66 shows
+  the opponent's fan on top, stock/trump/trick in the middle and your cards large at the bottom.
+  One puts the opponents on top, pile/deck in the centre and your hand inside the table.
+- **Roulette** — big wheel on the left with balance, stake, history, last result and the spin button
+  under it; the full betting cloth (numbers, outside bets, racetrack, call bets, favourites, chip
+  selector and Undo/Clear/Rebet/Double) on the right; on narrow screens the wheel stays the hero and
+  the cloth stacks below it.
+- **Solitaire** — card faces and backs are solid opaque surfaces (no peeking edges).
+
+### Completeness pass — table features
+
+- **Blackjack** — staged bet tray with casino chips (tap to add), **Clear / Undo / Double bet / Rebet**,
+  **Split** (pairs and any two ten-value cards, up to four hands, split aces get one card each and stand,
+  double after split, a 21 after a split pays even money), per-hand totals/results, **H/S/D/P keyboard
+  shortcuts**, and a session stats strip (rounds, wins, losses, pushes, blackjacks).
+- **Poker** — real **four-color deck** (hearts red, diamonds blue, clubs green, spades black — a lobby
+  deck-style setting), **sit-out / sit back in** (keeps chips, skips hands, folds the current hand),
+  host-authoritative **quick emote reactions**, and **chip-flight animations** from bets to the pot and
+  from the pot to the winner. Seeded test RNG removes the old random-tie flake.
+- **Roulette** — **racetrack** strip in true wheel order (tap a number for a 5-chip neighbour bet),
+  **call bets** (Voisins du Zéro 9 chips, Tiers du Cylindre 6, Orphelins 5) with the exact classic
+  chip placements and house edge (1/37, unit-tested), **favourites** saved in `localStorage`, and
+  **Rebet / Double**.
+- **66 (Santase)** — full **match play to 11 game points**: each hand awards 1/2/3 game points, the
+  lead alternates, the host deals the next hand, and the pot is paid once to the match winner.
+  Match scoreboard on the table, match format (match to 11 / single hand) and marriage-declaration
+  mode in the lobby.
+- **One** — four host **house rules**: draw stacking (+2 on +2, +4 on +4, count badge on the draw pile),
+  jump-in with an identical card, 7-0 (a 7 swaps hands with a chosen player, a 0 rotates every hand),
+  and Wild +4 challenge (guilty player draws 4, honest player makes the doubter draw 6). The **ONE!**
+  call now has a real **5-second window** with a draining timer: opponents can catch you (and you can
+  catch bots) before the window closes, otherwise the forgetful player draws 2.
+- **Ludo** — pip dice (a die sits in every base; the active one wobbles), directional entry arrows on
+  the start squares, and a home-progress pip strip per seat.
+- **Polish** — setup house-rule toggles, larger touch targets on the new controls, tabular figures,
+  motion-aware (reduced-motion disables the new animations), corrected Bulgarian copy.
 
 ## Development
 
@@ -127,6 +177,11 @@ npm run dev        # http://localhost:5173
 npm run build      # typecheck + production bundle in dist/
 npm run preview
 ```
+
+Tests: `npm run test:unit` (Vitest, pure rules + invariants for every game) and `npm run test:e2e`
+(Playwright on Chrome, desktop 1280×800 + mobile 390×844; includes a two-context PeerJS room test
+that needs internet access to the public broker). See `tests/phase5-report.md` for the full
+feature → pass/fail matrix.
 
 Deploy: import the repo into Vercel, framework preset **Vite**, build `npm run build`, output `dist`.
 No environment variables, no server. PeerJS uses the public PeerJS broker for signalling only;

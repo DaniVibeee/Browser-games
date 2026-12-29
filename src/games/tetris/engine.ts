@@ -36,6 +36,8 @@ export interface TetrisState {
   status: 'playing' | 'clearing' | 'paused' | 'over';
   /** Gravity accumulator (ms). */
   dropAcc: number;
+  /** Soft-drop accumulator (ms) — separate so banked gravity time can never burst-drop. */
+  softAcc: number;
   /** Time spent resting on the floor (ms). */
   lockTimer: number;
   lockResets: number;
@@ -177,6 +179,7 @@ export function createGame(): TetrisState {
     level: 1,
     status: 'playing',
     dropAcc: 0,
+    softAcc: 0,
     lockTimer: 0,
     lockResets: 0,
     clearingRows: [],
@@ -243,18 +246,36 @@ export function step(state: TetrisState, dt: number, input: StepInput): boolean 
   }
 
   /* ---- gravity / soft drop ---- */
-  const gravity = gravityMs(state.level);
-  const rate = input.down ? Math.min(gravity, SOFT_DROP_MS) : gravity;
-  state.dropAcc += dt;
-  let guard = 0;
-  while (state.dropAcc >= rate && state.active && guard++ < 40) {
-    state.dropAcc -= rate;
-    if (!tryMove(state, 0, 1)) {
-      state.dropAcc = 0;
-      break;
+  // Soft drop has its OWN accumulator and rate: time banked at the slow gravity
+  // rate is discarded while down is held, so pressing S/↓ always falls at the
+  // same steady speed instead of occasionally spending old gravity time in a burst.
+  if (input.down) {
+    state.dropAcc = 0;
+    const softRate = Math.min(gravityMs(state.level), SOFT_DROP_MS);
+    state.softAcc += dt;
+    let softGuard = 0;
+    while (state.softAcc >= softRate && state.active && softGuard++ < 8) {
+      state.softAcc -= softRate;
+      if (!tryMove(state, 0, 1)) {
+        state.softAcc = 0;
+        break;
+      }
+      changed = true;
+      state.score += 1;
     }
-    changed = true;
-    if (input.down) state.score += 1;
+  } else {
+    state.softAcc = 0;
+    const gravity = gravityMs(state.level);
+    state.dropAcc += dt;
+    let guard = 0;
+    while (state.dropAcc >= gravity && state.active && guard++ < 40) {
+      state.dropAcc -= gravity;
+      if (!tryMove(state, 0, 1)) {
+        state.dropAcc = 0;
+        break;
+      }
+      changed = true;
+    }
   }
 
   /* ---- lock delay ---- */

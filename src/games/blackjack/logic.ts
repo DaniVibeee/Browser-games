@@ -9,6 +9,17 @@ export const MIN_BET = BLACKJACK_DEFAULTS.minBet;
 export type BjStatus = 'idle' | 'playing' | 'stood' | 'bust' | 'blackjack' | 'surrendered' | 'gone';
 export type BjResult = 'win' | 'lose' | 'push' | 'surrender';
 
+/** One hand at the table. A seat has several only after splitting a pair. */
+export interface BjHand {
+  cards: Card[];
+  bet: number;
+  doubled: boolean;
+  status: BjStatus;
+  result?: BjResult;
+  /** True for hands created by a split (a 21 here pays even money, not blackjack). */
+  split?: boolean;
+}
+
 export interface BjSeat {
   name: string;
   chips: number;
@@ -21,6 +32,12 @@ export interface BjSeat {
   /** Chips staked on insurance this round. */
   insurance: number;
   insuranceDecided: boolean;
+  /**
+   * Present only after a split (2–4 hands). The seat's cards/bet/doubled/status/
+   * result fields then mirror the hand at `handIndex`.
+   */
+  hands?: BjHand[];
+  handIndex?: number;
 }
 
 export interface BjRules {
@@ -49,6 +66,7 @@ export type BjAction =
   | { t: 'hit' }
   | { t: 'stand' }
   | { t: 'double' }
+  | { t: 'split' }
   | { t: 'surrender' }
   | { t: 'next' }
   | { t: 'end' };
@@ -78,6 +96,87 @@ export const isBlackjack = (cards: Card[]) => cards.length === 2 && handValue(ca
 
 const clone = (s: BjState): BjState => structuredClone(s);
 const draw = (s: BjState): Card => s.deck.shift() as Card;
+
+/** All hands of a seat for display (a single pseudo-hand when never split). */
+export function seatHands(seat: BjSeat): BjHand[] {
+  if (seat.hands && seat.hands.length) return seat.hands;
+  return [
+    {
+      cards: seat.cards,
+      bet: seat.bet,
+      doubled: seat.doubled,
+      status: seat.status,
+      result: seat.result,
+    },
+  ];
+}
+
+/** Makes sure `seat.hands` exists and returns it (mutates the cloned state only). */
+function ensureHands(seat: BjSeat): BjHand[] {
+  if (!seat.hands || !seat.hands.length) {
+    seat.hands = seatHands(seat);
+    seat.handIndex = 0;
+  }
+  return seat.hands;
+}
+
+/** The hand the seat is currently playing. Requires a cloned (mutable) seat. */
+function activeHand(seat: BjSeat): BjHand {
+  const hands = ensureHands(seat);
+  seat.handIndex = Math.min(Math.max(seat.handIndex ?? 0, 0), hands.length - 1);
+  return hands[seat.handIndex];
+}
+
+/** Mirrors the active split hand onto the seat's legacy top-level fields. */
+function syncSeat(seat: BjSeat) {
+  if (!seat.hands || !seat.hands.length) return;
+  const index = Math.min(Math.max(seat.handIndex ?? 0, 0), seat.hands.length - 1);
+  seat.handIndex = index;
+  const hand = seat.hands[index];
+  seat.cards = hand.cards;
+  seat.bet = hand.bet;
+  seat.doubled = hand.doubled;
+  seat.status = hand.status;
+  seat.result = hand.result;
+}
+
+const isTenValue = (card: Card) => card.r >= 10 && card.r <= 13;
+
+/** True when a pair (same value: 10/J/Q/K all count as ten, or two aces) can be split. */
+function splittable(cards: Card[]): boolean {
+  if (cards.length !== 2) return false;
+  const [a, b] = cards;
+  return a.r === b.r || (isTenValue(a) && isTenValue(b));
+}
+
+/** May the seat split its active hand right now? (Used by the view to show the button.) */
+export function canSplit(state: BjState, seatIndex: number): boolean {
+  if (state.phase !== 'playing' || state.turn !== seatIndex) return false;
+  const seat = state.seats[seatIndex];
+  if (!seat) return false;
+  const hand = seat.hands ? seat.hands[seat.handIndex ?? 0] : seat;
+  if (!hand || hand.status !== 'playing') return false;
+  if (!splittable(hand.cards)) return false;
+  if (seat.chips < hand.bet) return false;
+  if (seat.hands && seat.hands.length >= 4) return false;
+  return true;
+}
+
+/** After a hand finishes: play the next split hand of this seat, or pass the turn. */
+function finishHand(s: BjState, seatIndex: number): BjState {
+  const seat = s.seats[seatIndex];
+  if (seat.hands && seat.hands.length > 1) {
+    syncSeat(seat);
+    const current = seat.handIndex ?? 0;
+    const next = seat.hands.findIndex((hand, index) => index > current && hand.status === 'playing');
+    if (next >= 0) {
+      seat.handIndex = next;
+      syncSeat(seat);
+      return s;
+    }
+  }
+  return nextPlayer(s);
+}
 
 function makeShoe(decks: number): Card[] {
   const cards: Card[] = [];
@@ -181,6 +280,8 @@ function dealRound(state: BjState): BjState {
     seat.result = undefined;
     seat.insurance = 0;
     seat.insuranceDecided = false;
+    delete seat.hands;
+    delete seat.handIndex;
     if (seat.bet <= 0) seat.status = seat.status === 'gone' ? 'gone' : 'idle';
     else seat.status = 'playing';
   }
@@ -235,41 +336,63 @@ function playDealer(state: BjState): BjState {
   const bjBonus = (bet: number) =>
     s.rules.blackjackPayout === '3:2' ? Math.floor((bet * 3) / 2) : Math.floor((bet * 6) / 5);
 
-  for (const seat of s.seats) {
-    if (seat.bet <= 0 || seat.status === 'gone') continue;
-    const total = handValue(seat.cards).total;
-    if (seat.status === 'surrendered') {
-      seat.chips += Math.floor(seat.bet / 2);
-      seat.result = 'surrender';
-      continue;
+  /** Settles one hand against the dealer and returns the chips won from the house. */
+  const settleHand = (hand: BjHand): number => {
+    if (hand.bet <= 0) return 0;
+    const total = handValue(hand.cards).total;
+    if (hand.status === 'surrendered') {
+      hand.result = 'surrender';
+      return Math.floor(hand.bet / 2);
     }
-    if (seat.status === 'bust') {
-      seat.result = 'lose';
-      continue;
+    if (hand.status === 'bust') {
+      hand.result = 'lose';
+      return 0;
     }
-    if (seat.status === 'blackjack') {
+    if (hand.status === 'blackjack') {
       if (dealerBJ) {
-        seat.chips += seat.bet;
-        seat.result = 'push';
-      } else {
-        seat.chips += seat.bet + bjBonus(seat.bet);
-        seat.result = 'win';
+        hand.result = 'push';
+        return hand.bet;
       }
-      continue;
+      hand.result = 'win';
+      return hand.bet + bjBonus(hand.bet);
     }
     if (dealerBJ) {
-      seat.result = 'lose';
-      continue;
+      hand.result = 'lose';
+      return 0;
     }
     if (dealerTotal > 21 || total > dealerTotal) {
-      seat.chips += seat.bet * 2;
-      seat.result = 'win';
-    } else if (total === dealerTotal) {
-      seat.chips += seat.bet;
-      seat.result = 'push';
-    } else {
-      seat.result = 'lose';
+      hand.result = 'win';
+      return hand.bet * 2;
     }
+    if (total === dealerTotal) {
+      hand.result = 'push';
+      return hand.bet;
+    }
+    hand.result = 'lose';
+    return 0;
+  };
+
+  for (const seat of s.seats) {
+    if (seat.status === 'gone') continue;
+    if (seat.hands && seat.hands.length) {
+      let won = 0;
+      for (const hand of seat.hands) won += settleHand(hand);
+      seat.chips += won;
+      seat.handIndex = 0;
+      syncSeat(seat);
+      continue;
+    }
+    if (seat.bet <= 0) continue;
+    // Single (never split) hand: settle a wrapper and copy the result back.
+    const hand: BjHand = {
+      cards: seat.cards,
+      bet: seat.bet,
+      doubled: seat.doubled,
+      status: seat.status,
+      result: seat.result,
+    };
+    seat.chips += settleHand(hand);
+    seat.result = hand.result;
   }
 
   s.phase = 'roundEnd';
@@ -285,6 +408,8 @@ function beginNextRound(state: BjState): BjState {
     seat.doubled = false;
     seat.insurance = 0;
     seat.insuranceDecided = false;
+    delete seat.hands;
+    delete seat.handIndex;
     if (seat.status === 'gone') continue;
     seat.status = 'idle';
   }
@@ -334,44 +459,88 @@ export function apply(state: BjState, seatIndex: number, action: BjAction): BjSt
       if (state.phase !== 'playing' || state.turn !== seatIndex) return state;
       const s = clone(state);
       const target = s.seats[seatIndex];
-      target.cards.push(draw(s));
-      const { total } = handValue(target.cards);
+      const hand = activeHand(target);
+      hand.cards.push(draw(s));
+      const { total } = handValue(hand.cards);
       if (total > 21) {
-        target.status = 'bust';
-        return nextPlayer(s);
+        hand.status = 'bust';
+        syncSeat(target);
+        return finishHand(s, seatIndex);
       }
       if (total === 21) {
-        target.status = 'stood';
-        return nextPlayer(s);
+        hand.status = 'stood';
+        syncSeat(target);
+        return finishHand(s, seatIndex);
       }
+      syncSeat(target);
       return s;
     }
     case 'stand': {
       if (state.phase !== 'playing' || state.turn !== seatIndex) return state;
       const s = clone(state);
-      s.seats[seatIndex].status = 'stood';
-      return nextPlayer(s);
+      const target = s.seats[seatIndex];
+      const hand = activeHand(target);
+      hand.status = 'stood';
+      syncSeat(target);
+      return finishHand(s, seatIndex);
     }
     case 'double': {
       if (state.phase !== 'playing' || state.turn !== seatIndex) return state;
       if (seat.cards.length !== 2 || seat.chips < seat.bet) return state;
       const s = clone(state);
       const target = s.seats[seatIndex];
-      target.chips -= target.bet;
-      target.bet *= 2;
-      target.doubled = true;
-      target.cards.push(draw(s));
-      const { total } = handValue(target.cards);
-      target.status = total > 21 ? 'bust' : 'stood';
-      return nextPlayer(s);
+      const hand = activeHand(target);
+      if (hand.cards.length !== 2 || target.chips < hand.bet) return state;
+      target.chips -= hand.bet;
+      hand.bet *= 2;
+      hand.doubled = true;
+      hand.cards.push(draw(s));
+      const { total } = handValue(hand.cards);
+      hand.status = total > 21 ? 'bust' : 'stood';
+      syncSeat(target);
+      return finishHand(s, seatIndex);
+    }
+    case 'split': {
+      if (state.phase !== 'playing' || state.turn !== seatIndex) return state;
+      if (!canSplit(state, seatIndex)) return state;
+      const s = clone(state);
+      const target = s.seats[seatIndex];
+      const hands = ensureHands(target);
+      const index = Math.min(Math.max(target.handIndex ?? 0, 0), hands.length - 1);
+      const hand = hands[index];
+      const splitAces = hand.cards[0].r === 14;
+      target.chips -= hand.bet;
+      const makeHand = (card: Card): BjHand => {
+        const created: BjHand = {
+          cards: [card, draw(s)],
+          bet: hand.bet,
+          doubled: false,
+          status: 'playing',
+          split: true,
+        };
+        if (splitAces) created.status = 'stood';
+        else if (handValue(created.cards).total === 21) created.status = 'stood';
+        return created;
+      };
+      const first = makeHand(hand.cards[0]);
+      const second = makeHand(hand.cards[1]);
+      hands.splice(index, 1, first, second);
+      target.handIndex = index;
+      syncSeat(target);
+      // Aces (or a 21) finish immediately: move to the next hand or player.
+      if (first.status !== 'playing') return finishHand(s, seatIndex);
+      return s;
     }
     case 'surrender': {
       if (!state.rules.surrender) return state;
       if (state.phase !== 'playing' || state.turn !== seatIndex) return state;
-      if (seat.cards.length !== 2 || seat.doubled) return state;
+      if (seat.cards.length !== 2 || seat.doubled || (seat.hands && seat.hands.length > 1)) return state;
       const s = clone(state);
-      s.seats[seatIndex].status = 'surrendered';
-      return nextPlayer(s);
+      const target = s.seats[seatIndex];
+      const hand = activeHand(target);
+      hand.status = 'surrendered';
+      syncSeat(target);
+      return finishHand(s, seatIndex);
     }
     case 'next': {
       if (state.phase !== 'roundEnd') return state;
@@ -442,7 +611,8 @@ export const module: GameModule<BjState, BjAction> = {
     if (state.phase === 'playing') {
       const seat = state.seats[state.turn];
       if (!seat?.bot) return null;
-      const { total, soft } = handValue(seat.cards);
+      const hand = seat.hands ? seat.hands[seat.handIndex ?? 0] : seat;
+      const { total, soft } = handValue(hand.cards);
       const hit = total < 17 || (total === 17 && soft);
       return { seat: state.turn, action: hit ? { t: 'hit' } : { t: 'stand' } };
     }
@@ -460,10 +630,13 @@ export const module: GameModule<BjState, BjAction> = {
     if (!state.seats[seatIndex]) return state;
     const s = clone(state);
     const seat = s.seats[seatIndex];
-    seat.chips += seat.bet;
+    const staked = seat.hands && seat.hands.length ? seat.hands.reduce((sum, h) => sum + h.bet, 0) : seat.bet;
+    seat.chips += staked;
     seat.bet = 0;
     seat.status = 'gone';
     seat.cards = [];
+    delete seat.hands;
+    delete seat.handIndex;
     seat.insuranceDecided = true;
     if (s.phase === 'playing' && s.turn === seatIndex) return nextPlayer(s);
     if (s.phase === 'insurance' && !insurancePending(s).length) return resolveInsurance(s);

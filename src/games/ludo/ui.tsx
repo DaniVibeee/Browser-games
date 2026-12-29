@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as RPE } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as RPE } from 'react';
 import { useI18n } from '../../i18n';
 import type { GameViewProps } from '../core/types';
 import { GameBar } from '../../ui/GameBar';
@@ -23,7 +23,9 @@ const pct = (units: number) => `${(units / 15) * 100}%`;
 // lanes left,top,right,bottom. The wooden reference board uses
 // TL=Green, TR=Yellow, BR=Red, BL=Blue, i.e. display order [green,yellow,red,blue].
 // Remapping DISPLAY colors only leaves all coordinates, rules and unit tests intact.
-const VIEW_COLOR = [1, 2, 0, 3] as const;
+// Picture orientation: TL blue, TR red, BR yellow, BL green; lanes left blue,
+// top red, right yellow, bottom green. (Logic colours stay red,green,yellow,blue.)
+const VIEW_COLOR = [3, 0, 2, 1] as const;
 const viewColor = (logicColor: number): string =>
   LUDO_COLORS[VIEW_COLOR[logicColor] ?? logicColor] ?? LUDO_COLORS[logicColor];
 
@@ -31,6 +33,32 @@ interface Flight {
   path: Array<[number, number]>;
   start: number;
   duration: number;
+}
+
+/** Pip positions on a 3×3 die grid for values 1–6. */
+const DIE_PIPS: Record<number, number[]> = {
+  1: [4],
+  2: [0, 8],
+  3: [0, 4, 8],
+  4: [0, 2, 6, 8],
+  5: [0, 2, 4, 6, 8],
+  6: [0, 2, 3, 5, 6, 8],
+};
+
+function DieFace({ value, className = '' }: { value: number | null; className?: string }) {
+  const pips = value !== null ? DIE_PIPS[value] ?? [] : [];
+  return (
+    <span
+      className={`ludo-die-face ${value !== null ? `v${value}` : 'blank'} ${className}`}
+      role={value !== null ? 'img' : undefined}
+      aria-label={value !== null ? String(value) : undefined}
+      aria-hidden={value === null ? true : undefined}
+    >
+      {Array.from({ length: 9 }, (_, index) => (
+        <span key={index} className={`ludo-pip ${pips.includes(index) ? 'on' : ''}`} />
+      ))}
+    </span>
+  );
 }
 
 export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, LudoAction>) {
@@ -56,6 +84,20 @@ export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, Lu
   const dragRef = useRef<{ x: number; y: number; dx: number; dy: number; moved: boolean } | null>(null);
   const [dragTransform, setDragTransform] = useState('');
   const suppressClickRef = useRef(false);
+
+  /* ---------------- piece drag & drop (grab a token, drop on a legal cell) ---------------- */
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const pieceDragRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    dx: number;
+    dy: number;
+    moved: boolean;
+    over: number | null;
+  } | null>(null);
+  const [pieceDrag, setPieceDrag] = useState<{ id: string; dx: number; dy: number; over: number | null } | null>(null);
+  const suppressPieceClickRef = useRef(false);
 
   // Auto-move: when the human has exactly one legal token after a roll, play it.
   useEffect(() => {
@@ -252,8 +294,78 @@ export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, Lu
   if (!mySeat) return null;
 
   const myTurnNow = myTurn && state.phase !== 'over';
-  const legal = new Set(myTurnNow && state.phase === 'moving' ? legalMoves(state, me).map((piece) => piece.id) : []);
+  const legalPieces = myTurnNow && state.phase === 'moving' ? legalMoves(state, me) : [];
+  const legal = new Set(legalPieces.map((piece) => piece.id));
   const activeColor = state.phase !== 'over' ? state.seats[state.turn]?.color ?? -1 : -1;
+  const diceNow = state.dice ?? 0;
+  const destinations =
+    myTurnNow && state.phase === 'moving'
+      ? legalPieces.map((piece) => ({
+          id: piece.id,
+          coord: coordsFor(mySeat, { ...piece, pos: piece.pos === -1 ? 0 : piece.pos + diceNow }),
+        }))
+      : [];
+
+  /** Index of the legal destination cell closest to the pointer (board units), or null. */
+  const destinationAt = (clientX: number, clientY: number): number | null => {
+    const board = boardRef.current;
+    if (!board || !destinations.length) return null;
+    const rect = board.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const ux = ((clientX - rect.left) / rect.width) * 15;
+    const uy = ((clientY - rect.top) / rect.height) * 15;
+    let best = 1.2;
+    let found: number | null = null;
+    destinations.forEach((dest, index) => {
+      const dist = Math.hypot(ux - (dest.coord[0] + 0.5), uy - (dest.coord[1] + 0.5));
+      if (dist < best) {
+        best = dist;
+        found = index;
+      }
+    });
+    return found;
+  };
+
+  const onPiecePointerDown = (e: RPE<HTMLButtonElement>, pieceId: string) => {
+    if (!legal.has(pieceId)) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    pieceDragRef.current = { id: pieceId, startX: e.clientX, startY: e.clientY, dx: 0, dy: 0, moved: false, over: null };
+    suppressPieceClickRef.current = false;
+  };
+  const onPiecePointerMove = (e: RPE<HTMLButtonElement>, pieceId: string) => {
+    const d = pieceDragRef.current;
+    if (!d || d.id !== pieceId) return;
+    d.dx = e.clientX - d.startX;
+    d.dy = e.clientY - d.startY;
+    if (!d.moved && Math.hypot(d.dx, d.dy) > 5) d.moved = true;
+    if (!d.moved) return;
+    d.over = destinationAt(e.clientX, e.clientY);
+    setPieceDrag({ id: pieceId, dx: d.dx, dy: d.dy, over: d.over });
+  };
+  const finishPieceDrag = (pieceId: string, cancelled = false) => {
+    const d = pieceDragRef.current;
+    pieceDragRef.current = null;
+    setPieceDrag(null);
+    if (!d || d.id !== pieceId) return;
+    if (!d.moved) return;
+    // A drag must not also fire the click-to-move handler.
+    suppressPieceClickRef.current = true;
+    window.setTimeout(() => {
+      suppressPieceClickRef.current = false;
+    }, 0);
+    if (!cancelled && d.over !== null) {
+      const dest = destinations[d.over];
+      if (dest) {
+        sfx('hop');
+        act({ t: 'move', piece: dest.id });
+      }
+    }
+  };
+  const onPieceClick = (pieceId: string) => {
+    if (suppressPieceClickRef.current) return;
+    if (legal.has(pieceId)) act({ t: 'move', piece: pieceId });
+  };
 
   const allPieces = state.seats.flatMap((seat) =>
     seat.pieces.map((piece) => ({ seat, piece })),
@@ -283,7 +395,7 @@ export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, Lu
       </div>
 
       <div className="ludo-board-wrap">
-        <div className="ludo-board">
+        <div className="ludo-board" ref={boardRef}>
           {YARD_ORIGIN.map(([x, y], color) => {
             const yardActive = color === activeColor;
             const yardColor = viewColor(color);
@@ -291,15 +403,17 @@ export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, Lu
               <div
                 key={`yard-${color}`}
                 className={`ludo-yard ${yardActive ? 'active' : ''}`}
-                style={{
-                  left: pct(x),
-                  top: pct(y),
-                  width: pct(6),
-                  height: pct(6),
-                  background: `${yardColor}22`,
-                  borderColor: `${yardColor}77`,
-                }}
+                style={
+                  {
+                    left: pct(x),
+                    top: pct(y),
+                    width: pct(6),
+                    height: pct(6),
+                    '--yard-color': yardColor,
+                  } as CSSProperties
+                }
               >
+                <span className="ludo-yard-shape" aria-hidden />
                 {([
                   [23, 23],
                   [60, 23],
@@ -312,11 +426,9 @@ export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, Lu
                     style={{ left: `${sx}%`, top: `${sy}%` }}
                   />
                 ))}
-                {yardActive ? (
-                  <span className="ludo-yard-die active" aria-hidden>
-                    {state.dice ?? '•'}
-                  </span>
-                ) : null}
+                <span className={`ludo-yard-die ${yardActive ? 'active' : 'idle'}`} aria-hidden>
+                  <DieFace value={yardActive ? state.dice : null} />
+                </span>
               </div>
             );
           })}
@@ -324,6 +436,11 @@ export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, Lu
           {TRACK.map(([x, y], index) => {
             const startColor = START_INDEX.indexOf(index);
             const isStart = startColor >= 0;
+            let entryAngle = 0;
+            if (isStart) {
+              const [nx, ny] = TRACK[(index + 1) % TRACK.length];
+              entryAngle = (Math.atan2(ny - y, nx - x) * 180) / Math.PI;
+            }
             return (
               <div
                 key={`track-${index}`}
@@ -333,9 +450,27 @@ export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, Lu
                   top: pct(y),
                   width: pct(1),
                   height: pct(1),
-                  background: isStart ? `${viewColor(startColor)}aa` : undefined,
+                  background: isStart ? viewColor(startColor) : undefined,
                 }}
-              />
+              >
+                {isStart ? (
+                  <svg
+                    className="ludo-entry-arrow"
+                    viewBox="0 0 24 24"
+                    style={{ transform: `rotate(${entryAngle}deg)` }}
+                    aria-hidden
+                  >
+                    <path
+                      d="M4 12h13M13 6l7 6-7 6"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="3.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                ) : null}
+              </div>
             );
           })}
 
@@ -345,21 +480,33 @@ export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, Lu
               <div
                 key={`home-${color}-${index}`}
                 className="ludo-cell home"
-                style={{
-                  left: pct(x),
-                  top: pct(y),
-                  width: pct(1),
-                  height: pct(1),
-                  background: `${laneColor}66`,
-                }}
+                style={
+                  {
+                    left: pct(x),
+                    top: pct(y),
+                    width: pct(1),
+                    height: pct(1),
+                    '--lane-color': laneColor,
+                  } as CSSProperties
+                }
               />
             ));
           })}
 
           <div className="ludo-center" style={{ left: pct(6), top: pct(6), width: pct(3), height: pct(3) }} />
 
+          {destinations.map((dest, index) => (
+            <span
+              key={`dest-${dest.id}`}
+              className={`ludo-dest ${pieceDrag?.over === index ? 'over' : ''}`}
+              style={{ left: pct(dest.coord[0] + 0.5), top: pct(dest.coord[1] + 0.5) }}
+              aria-hidden
+            />
+          ))}
+
           {placements.map(({ seat, piece, x, y, stack }) => {
             const movable = legal.has(piece.id);
+            const dragging = pieceDrag?.id === piece.id;
             // Neat 2x2 mini-cluster fan for co-located tokens; index 0 stays centered.
             const cluster: Array<[number, number]> = [
               [0, 0],
@@ -368,21 +515,29 @@ export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, Lu
               [-5, 5],
             ];
             const [fx, fy] = cluster[stack % 4];
+            const tx = fx + (dragging ? pieceDrag?.dx ?? 0 : 0);
+            const ty = fy + (dragging ? pieceDrag?.dy ?? 0 : 0);
             return (
               <button
                 key={piece.id}
-                className={`ludo-piece ${movable ? 'movable' : ''} ${piece.pos >= HOME_POS ? 'home' : ''} ${
-                  seat.color === activeColor ? 'active-seat' : ''
-                }`}
+                className={`ludo-piece ${movable ? 'movable' : ''} ${dragging ? 'dragging' : ''} ${
+                  piece.pos >= HOME_POS ? 'home' : ''
+                } ${seat.color === activeColor ? 'active-seat' : ''}`}
                 style={{
                   left: pct(x + 0.5),
                   top: pct(y + 0.5),
                   background: viewColor(seat.color),
-                  transform: `translate(calc(-50% + ${fx}px), calc(-50% + ${fy}px))`,
-                  zIndex: movable ? 8 : 6 + stack,
+                  transform: dragging
+                    ? `translate(calc(-50% + ${tx}px), calc(-50% + ${ty}px)) scale(1.3)`
+                    : `translate(calc(-50% + ${fx}px), calc(-50% + ${fy}px))`,
+                  zIndex: dragging ? 40 : movable ? 8 : 6 + stack,
                 }}
                 disabled={!movable}
-                onClick={() => act({ t: 'move', piece: piece.id })}
+                onPointerDown={(e) => onPiecePointerDown(e, piece.id)}
+                onPointerMove={(e) => onPiecePointerMove(e, piece.id)}
+                onPointerUp={() => finishPieceDrag(piece.id)}
+                onPointerCancel={() => finishPieceDrag(piece.id, true)}
+                onClick={() => onPieceClick(piece.id)}
                 aria-label={`${seat.name} piece`}
               />
             );
@@ -403,13 +558,13 @@ export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, Lu
               onClick={onDieClick}
             >
               <span key={diceKey} className={`ludo-dice ${state.dice !== null ? 'rolling' : ''}`} aria-live="polite">
-                {state.dice ?? '—'}
+                <DieFace value={state.dice} />
               </span>
               {t('ludo.roll')}
             </button>
           ) : (
-            <div key={diceKey} className={`ludo-dice ${state.dice !== null ? 'rolling' : ''}`} aria-live="polite">
-              {state.dice ?? '—'}
+            <div key={diceKey} className={`ludo-dice static ${state.dice !== null ? 'rolling' : ''}`} aria-live="polite">
+              <DieFace value={state.dice} />
             </div>
           )}
 
@@ -432,12 +587,24 @@ export function LudoView({ state, me, act, myTurn }: GameViewProps<LudoState, Lu
               <span
                 key={index}
                 className={`ludo-seat ${state.turn === index && state.phase !== 'over' ? 'active' : ''}`}
+                title={`${t('ludo.homeCount')} ${home}/4 · ${yard} ${t('ludo.yard')}`}
               >
                 <span className="ludo-dot" style={{ background: viewColor(seat.color) }} />
-                <span>{index === me ? t('common.you') : seat.name}</span>
-                <span className="muted tiny">
-                  {t('ludo.homeCount')} {home}/4 · {t('ludo.yard')} {yard}
+                <span className="ludo-seat-name">{index === me ? t('common.you') : seat.name}</span>
+                <span className="ludo-progress" aria-label={`${t('ludo.homeCount')} ${home}/4`}>
+                  {Array.from({ length: 4 }, (_, pip) => (
+                    <span
+                      key={pip}
+                      className={`ludo-progress-pip ${pip < home ? 'filled' : ''}`}
+                      style={pip < home ? { background: viewColor(seat.color) } : undefined}
+                    />
+                  ))}
                 </span>
+                {yard > 0 ? (
+                  <span className="ludo-yard-count" title={`${yard} ${t('ludo.yard')}`}>
+                    {yard}
+                  </span>
+                ) : null}
               </span>
             );
           })}

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   apply,
+  canJumpIn,
   canPlay,
   cardLabel,
   create,
+  isPlayable,
   module,
   ONE_COLORS,
   topDiscard,
@@ -302,5 +304,209 @@ describe('One bot game invariants', () => {
 
   it('ONE_COLORS covers the four suits', () => {
     expect(ONE_COLORS.sort()).toEqual(['blue', 'green', 'red', 'yellow']);
+  });
+});
+
+describe('One house rules', () => {
+  const bigDeck = () => Array.from({ length: 30 }, (_, i) => card('blue', 'num', (i % 9) + 1));
+
+  it('stacking: draw cards travel with the turn until someone takes them', () => {
+    const d2a = card('red', 'draw2');
+    const d2b = card('green', 'draw2');
+    let s = scene({
+      hands: [[d2a, card('blue', 'num', 1)], [d2b, card('yellow', 'num', 3)], [card('green', 'num', 4)]],
+      turn: 0,
+      deck: bigDeck(),
+    });
+    s.rules.stacking = true;
+    s = apply(s, 0, { t: 'play', cardId: d2a.id });
+    expect(s.pendingDraw).toBe(2);
+    expect(s.pendingDrawKind).toBe('draw2');
+    expect(s.turn).toBe(1);
+    expect(s.seats[1].hand.length).toBe(2); // nobody drew yet
+
+    // The victim may only play a stacking draw card.
+    expect(isPlayable(s, 1, s.seats[1].hand[1])).toBe(false); // yellow 3 is not playable
+    expect(isPlayable(s, 1, d2b)).toBe(true); // green +2 stacks even though the pile is red
+    s = apply(s, 1, { t: 'play', cardId: d2b.id });
+    expect(s.pendingDraw).toBe(4);
+    expect(s.turn).toBe(2);
+    expect(s.seats[2].hand.length).toBe(1);
+
+    // Seat 2 cannot stack: drawing takes all four cards and loses the turn.
+    expect(isPlayable(s, 2, s.seats[2].hand[0])).toBe(false);
+    s = apply(s, 2, { t: 'draw' });
+    expect(s.seats[2].hand.length).toBe(5);
+    expect(s.pendingDraw).toBe(0);
+    expect(s.pendingDrawKind).toBeNull();
+    expect(s.turn).toBe(0); // seat 2 was skipped
+  });
+
+  it('stacking: two-player +2 is taken by the victim, who then loses the turn', () => {
+    const d2 = card('red', 'draw2');
+    let s = scene({
+      hands: [[d2, card('blue', 'num', 1)], [card('green', 'num', 3)]],
+      turn: 0,
+      deck: bigDeck(),
+    });
+    s.rules.stacking = true;
+    s = apply(s, 0, { t: 'play', cardId: d2.id });
+    expect(s.turn).toBe(1);
+    expect(s.seats[1].hand.length).toBe(1);
+    s = apply(s, 1, { t: 'draw' });
+    expect(s.seats[1].hand.length).toBe(3);
+    expect(s.turn).toBe(0);
+  });
+
+  it('wild +4 challenge: guilty offender draws 4, honest offender makes the doubter draw 6', () => {
+    const w4 = card('wild', 'wild4');
+    // Guilty: seat 0 keeps a red card after playing the +4 as red.
+    let s = scene({
+      hands: [[w4, card('red', 'num', 7)], [card('green', 'num', 3), card('blue', 'num', 4)]],
+      turn: 0,
+      deck: bigDeck(),
+    });
+    s.rules.wildChallenge = true;
+    s = apply(s, 0, { t: 'play', cardId: w4.id, color: 'red' });
+    expect(s.pendingChallenge).toEqual({ by: 0, color: 'red' });
+    expect(s.turn).toBe(1);
+    expect(s.seats[1].hand.length).toBe(2); // no draw yet
+    s = apply(s, 1, { t: 'challenge' });
+    expect(s.pendingChallenge).toBeNull();
+    expect(s.seats[0].hand.length).toBe(1 + 4); // red 7 + 4 drawn
+    expect(s.seats[1].hand.length).toBe(2);
+    expect(s.turn).toBe(1); // the challenger keeps their turn
+
+    // Honest: seat 0 has no red card left after the +4.
+    let t = scene({
+      hands: [[w4, card('blue', 'num', 7)], [card('green', 'num', 3)]],
+      turn: 0,
+      deck: bigDeck(),
+    });
+    t.rules.wildChallenge = true;
+    t = apply(t, 0, { t: 'play', cardId: w4.id, color: 'red' });
+    t = apply(t, 1, { t: 'challenge' });
+    expect(t.seats[0].hand.length).toBe(1);
+    expect(t.seats[1].hand.length).toBe(1 + 6);
+    expect(t.turn).toBe(0); // doubter skipped
+
+    // Accepting draws 4 and gives the turn away.
+    let a = scene({
+      hands: [[w4, card('blue', 'num', 7)], [card('green', 'num', 3)]],
+      turn: 0,
+      deck: bigDeck(),
+    });
+    a.rules.wildChallenge = true;
+    a = apply(a, 0, { t: 'play', cardId: w4.id, color: 'red' });
+    a = apply(a, 1, { t: 'accept' });
+    expect(a.pendingChallenge).toBeNull();
+    expect(a.seats[1].hand.length).toBe(5);
+    expect(a.turn).toBe(0);
+  });
+
+  it('7-0: a 7 lets the player swap hands, a 0 rotates every hand in play order', () => {
+    const seven = card('red', 'num', 7);
+    let s = scene({
+      hands: [[seven, card('blue', 'num', 1)], [card('green', 'num', 3), card('green', 'num', 4)], [card('yellow', 'num', 9)]],
+      turn: 0,
+      deck: bigDeck(),
+    });
+    s.rules.sevenZero = true;
+    s = apply(s, 0, { t: 'play', cardId: seven.id });
+    expect(s.pendingSwap).toBe(0);
+    expect(s.turn).toBe(0); // waiting for the choice
+    // Only the swap action is accepted while the choice is pending.
+    expect(apply(s, 1, { t: 'draw' })).toBe(s);
+    const swapped = apply(s, 0, { t: 'swap', target: 2 });
+    expect(swapped.pendingSwap).toBeNull();
+    expect(swapped.seats[0].hand.map((c) => c.n)).toEqual([9]);
+    expect(swapped.seats[2].hand.map((c) => c.n)).toEqual([1]);
+    expect(swapped.turn).toBe(1);
+
+    const zero = card('red', 'num', 0);
+    let z = scene({
+      hands: [[zero, card('blue', 'num', 1)], [card('green', 'num', 3)], [card('yellow', 'num', 9), card('yellow', 'num', 8)]],
+      turn: 0,
+      deck: bigDeck(),
+    });
+    z.rules.sevenZero = true;
+    z = apply(z, 0, { t: 'play', cardId: zero.id });
+    expect(z.seats[0].hand.map((c) => c.n)).toEqual([9, 8]); // received from seat 2
+    expect(z.seats[1].hand.map((c) => c.n)).toEqual([1]); // received from seat 0
+    expect(z.seats[2].hand.map((c) => c.n)).toEqual([3]); // received from seat 1
+    expect(z.turn).toBe(1);
+  });
+
+  it('jump-in: an identical card may be played out of turn, anything else is rejected', () => {
+    const top = card('red', 'num', 5);
+    const same = card('red', 'num', 5);
+    const other = card('red', 'num', 6);
+    let s = scene({
+      hands: [[same, other], [card('green', 'num', 3)], [card('blue', 'num', 4)]],
+      top,
+      color: 'red',
+      turn: 1,
+      deck: bigDeck(),
+    });
+    expect(canJumpIn(s, 0, same)).toBe(false); // rule off
+    s.rules.jumpIn = true;
+    expect(canJumpIn(s, 0, same)).toBe(true);
+    expect(canJumpIn(s, 0, other)).toBe(false);
+    // A wild never jumps.
+    expect(canJumpIn(s, 0, card('wild', 'wild'))).toBe(false);
+    // Only the identical card is accepted out of turn.
+    expect(apply(s, 0, { t: 'play', cardId: other.id })).toBe(s);
+    const jumped = apply(s, 0, { t: 'play', cardId: same.id });
+    expect(jumped).not.toBe(s);
+    expect(topDiscard(jumped).id).toBe(same.id);
+    expect(jumped.turn).toBe(1); // play continues after the jumper
+  });
+
+  it('the One! window can expire (oneTimeout) and only penalises the pending player', () => {
+    const two = scene({
+      hands: [[card('red', 'num', 8), card('red', 'num', 9)], [card('green', 'num', 3)]],
+      turn: 0,
+      deck: bigDeck(),
+    });
+    const second = two.seats[0].hand[1];
+    let s = apply(two, 0, { t: 'play', cardId: second.id });
+    expect(s.pendingOne).toBe(0);
+    expect(apply(s, 1, { t: 'oneTimeout' })).toBe(s); // not the pending seat
+    s = apply(s, 0, { t: 'oneTimeout' });
+    expect(s.pendingOne).toBeNull();
+    expect(s.seats[0].hand.length).toBe(1 + 2);
+    expect(s.log?.key).toBe('one.log.forgot');
+  });
+
+  it('bots leave a 5 second window before calling One', () => {
+    const s = scene({ hands: [[card('blue', 'num', 1)], [card('green', 'num', 3)]], turn: 1, deck: bigDeck() });
+    s.seats[1].bot = true;
+    s.pendingOne = 1;
+    const next = module.next!(s);
+    expect(next).toEqual({ seat: 1, action: { t: 'one' } });
+    expect(module.nextDelay!(s, next!)).toBe(5000);
+    expect(module.nextDelay!(s, { seat: 1, action: { t: 'draw' } })).toBeUndefined();
+  });
+
+  it('bot games with every house rule on still terminate and never lose or duplicate cards', () => {
+    for (let run = 0; run < 4; run++) {
+      const count = 2 + (run % 2);
+      let s = create(
+        Array.from({ length: count }, (_, i) => ({ name: `Bot${i}`, chips: 100, bot: true })),
+        100 * count,
+        { stacking: true, jumpIn: true, sevenZero: true, wildChallenge: true },
+      );
+      let guard = 0;
+      while (s.phase === 'playing' && guard++ < 8000) {
+        const next = module.next!(s);
+        if (!next) break;
+        s = apply(s, next.seat, next.action as OneAction);
+        const ids = [...s.seats.flatMap((seat) => seat.hand), ...s.deck, ...s.discard].map((c) => c.id);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(ids.length).toBe(108);
+      }
+      expect(s.phase).toBe('over');
+      expect(s.seats.reduce((sum, seat) => sum + seat.chips, 0)).toBe(100 * count + 100 * count);
+    }
   });
 });

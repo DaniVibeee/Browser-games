@@ -267,4 +267,40 @@ describe('tetris engine feel', () => {
     expect(togglePause(p)).toBe(true);
     expect(p.status).toBe('playing');
   });
+
+  it('soft drop falls at a steady rate even after gravity time has been banked (no burst)', () => {
+    const s = createGame();
+    s.board = emptyBoard();
+    s.active = { type: 3, rot: 0, x: 4, y: 0 };
+    s.queue = [5, 5, 5, 5, 5, 5, 5];
+    const base = { ...NO_INPUT };
+    // Bank 600 ms of slow gravity (level 1 gravity is well above 600 ms): the piece stays put.
+    for (let t = 0; t < 600; t += STEP_MS) step(s, STEP_MS, base);
+    expect(s.active!.y).toBe(0);
+    expect(s.dropAcc).toBeGreaterThan(500);
+
+    // Hold soft drop for 70 ms: with a 34 ms step that is at most 3 cells — never a burst to the floor.
+    const down = { ...NO_INPUT, down: true };
+    let moved = 0;
+    for (let t = 0; t < 70; t += STEP_MS) {
+      const before = s.active!.y;
+      step(s, STEP_MS, down);
+      moved += s.active!.y - before;
+    }
+    expect(moved).toBeGreaterThanOrEqual(1);
+    expect(moved).toBeLessThanOrEqual(3);
+
+    // Releasing the key clears the soft-drop accumulator; a second identical hold moves the same number of cells.
+    const release = { ...NO_INPUT };
+    for (let t = 0; t < 20; t += STEP_MS) step(s, STEP_MS, release);
+    const y1 = s.active!.y;
+    let movedAgain = 0;
+    for (let t = 0; t < 70; t += STEP_MS) {
+      const before = s.active!.y;
+      step(s, STEP_MS, down);
+      movedAgain += s.active!.y - before;
+    }
+    expect(y1).toBeGreaterThan(0);
+    expect(Math.abs(movedAgain - moved)).toBeLessThanOrEqual(1);
+  });
 });
